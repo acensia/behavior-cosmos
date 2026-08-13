@@ -174,14 +174,22 @@ uv run vla-eval run -c ../configs/behavior1k/eval.yaml \
       confirmed byte-identical to the branch.
 - [x] Client smoke **functionally verified** (2026-08-14, `vla-eval test -c ../configs/behavior1k/eval.yaml`):
       Isaac Sim 6.0.1 boots on driver 595.84, `house_double_floor_lower` loads, `turning_on_radio`
-      (train split, instance 1) episode runs against the built-in echo server (53 WS messages),
-      aggregate JSON written, 0.0% success as expected for random actions.
+      (train split, instance 1) starts an episode against the built-in echo server (53 WS
+      messages), aggregate JSON written. Caveat: the echo episode itself errors after ~50 steps
+      (garbage actions) — full-episode proof comes from the baseline run below.
       **Caveat — the harness still reports ✗ "docker timeout"**: the container hangs in Isaac Sim
       teardown *after* writing results and never exits, so the smoke framework can't see success.
       Known issue to fix on the fork (see below). Boot timing on this machine: kit "app ready"
       ~71 s cold / ~8 s warm; scene+task load ~3 min; total ~5 min per container.
-- [ ] End-to-end vs zero-action baseline server (optional but recommended before cosmos)
-- [ ] Real run against remote cosmos server (blocked on server machine)
+- [x] **End-to-end vs zero-action baseline server — PASSED** (2026-08-14, manual-container mode,
+      `configs/behavior1k/smoke.yaml`, 300-step cap): full episode ran against
+      `Behavior1KBaselineModelServer` on the host, clean termination at the step cap,
+      aggregate JSON written (`mean_success: 0.0` = expected zero-action floor). The HELLO
+      exchange recorded the negotiated contract: action `joints` 23-D `joint_positions_r1pro`;
+      observations `head`/`left_wrist`/`right_wrist` RGB HWC uint8 + `language`.
+      Measured throughput ~0.5–1 step/s → ~35 min per 2000-step episode, ~85 min at the
+      official 5000-step cap. **The benchmark client is ready for a real model server.**
+- [ ] Real run against remote model server (blocked on server machine)
 
 ## Known issues to fix on the fork (found 2026-08-14)
 
@@ -199,3 +207,42 @@ uv run vla-eval run -c ../configs/behavior1k/eval.yaml \
 3. **Fork's own smoke config is v3.9-incompatible**: `configs/benchmarks/behavior1k/eval.yaml`
    still has `task_instance_id: 1` with the `public_test` default → `FileNotFoundError` (instance
    1 is train-split-only; public_test ships 303-320 for turning_on_radio).
+4. **Progress watchdog kills any episode longer than 1200 s** (the worst one — found 2026-08-14
+   via a real zero-action episode): `watchdog.pet()` is called only at episode boundaries
+   (`orchestrator.py:319`), and on timeout the watchdog `os._exit()`s the process mid-episode.
+   BEHAVIOR-1K steps at ~1 Hz on this machine (952 server round-trips in ~16 min measured;
+   upstream's demo replay implies the same), so every full-length episode (2000–5000 steps
+   ≈ 33–80 min) is killed at ~950 steps — docker and no-docker paths alike. The earlier echo
+   smoke runs dodged it only because their episodes errored out after ~50 steps.
+   **Workaround**: `VLA_EVAL_WATCHDOG_TIMEOUT_S=5400` (env var, read in `cli/main.py:416`) —
+   now baked into `configs/behavior1k/eval.yaml` docker env. **Proper fix on the fork**: pet the
+   watchdog per step (e.g. in the sync runner loop), not per episode.
+
+## No-docker / manual-container verification (2026-08-14)
+
+"True" `--no-docker` (native host) was assessed and rejected: `vla-eval run --no-docker` simply
+runs the benchmark in the current Python env, which for BEHAVIOR-1K means natively installing
+the whole Isaac Sim 6.0.1 + OmniGibson fork stack (~20 GB, matched-combo constraints) for no
+runtime gain — sim boot and CPU physics dominate identically either way.
+
+The useful variant is **manual-container mode** — run the image yourself and invoke the
+in-container entrypoint directly, with the zero-action baseline server on the host:
+
+```bash
+# host: real 23-D R1Pro zero-action server (protocol-identical to a future cosmos server)
+uv run --script src/vla_eval/model_servers/behavior1k_baseline.py --port 8765 --host 0.0.0.0 &
+
+docker run --name b1k-manual --network host --gpus '"device=0"' \
+  -e NVIDIA_DRIVER_CAPABILITIES=all -e OMNIGIBSON_HEADLESS=1 -e OMNI_KIT_ACCEPT_EULA=YES \
+  -e VK_ICD_FILENAMES=/etc/vulkan/icd.d/nvidia_icd.json \
+  -e VLA_EVAL_WATCHDOG_TIMEOUT_S=5400 \
+  -v "$HOME/.cache/vla-eval/assets/behavior1k:/app/BEHAVIOR-1K/datasets" \
+  -v <repo>/configs/behavior1k:/configs:ro -v <repo>/results-nodocker:/workspace/results \
+  ghcr.io/allenai/vla-evaluation-harness/behavior1k:latest \
+  run --no-docker --config /configs/eval.yaml --server-url ws://127.0.0.1:8765 \
+  --accept-license behavior-dataset-tos --yes
+```
+
+This bypasses the smoke framework's timeout/verdict problems entirely (results stream to the
+host mount; a teardown hang is just a manual `docker stop` afterwards) and keeps a long-lived
+container warm for repeat runs. It is how the watchdog bug above was isolated.
