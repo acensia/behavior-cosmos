@@ -8,12 +8,51 @@ benchmarks (LIBERO first; BEHAVIOR-1K is the eventual target implied by the proj
 
 ```
 behavior-cosmos/
-├── vla-evaluation-harness/   # submodule: github.com/allenai/vla-evaluation-harness
+├── vla-evaluation-harness/   # submodule: github.com/acensia/vla-evaluation-harness (fork), branch feat/behavior1k
 ├── cosmos-policy/            # submodule: github.com/NVlabs/cosmos-policy
 ├── servers/cosmos_policy.py  # PEP 723 uv-script model server (PredictModelServer subclass)
 ├── configs/cosmos_policy/    # server config YAMLs (libero.yaml so far)
+├── configs/behavior1k/       # benchmark client configs (eval.yaml — remote-server run)
+├── thirdparty/BEHAVIOR-1K/   # submodule: github.com/StanfordVL/BEHAVIOR-1K
 └── CLAUDE.md
 ```
+
+## BEHAVIOR-1K client (this machine runs the benchmark; server runs remotely)
+
+The harness submodule now tracks **acensia/vla-evaluation-harness @ `feat/behavior1k`**
+(`ed7d348`, "Parameterize the BEHAVIOR-1K stack versions and support the v3.9+ API") — the
+user's fork adding v3.9/Isaac Sim 6.0.1 support. Based on upstream `92c165b`, 4 commits behind
+upstream/main `e1ee9ad`; `acensia/main` mirrors upstream (incl. #118 worv-ai image-mirror
+fallback). See the fork's `docs/reproductions/behavior1k.md` for the Isaac Sim / Python /
+torch / BEHAVIOR-1K matched-combo table and `--behavior1k-src` build flow.
+
+The local Docker image `ghcr.io/allenai/vla-evaluation-harness/behavior1k:latest` is a
+**locally-built v3.9.1 / 2026-challenge stack** (Isaac Sim 6.0.1, torch 2.11); its baked-in
+`benchmark.py` is byte-identical to `ed7d348`, so no `--dev` / rebuild is needed. ghcr pull is
+denied (license-gated) — do not delete this image; backup tag `behavior1k:pre-coverage-fix-backup`.
+Two client-side fixes were applied (2026-08-13):
+
+1. Image had numba 0.66 + coverage 7.4.4 (`coverage.types.Tracer` missing → omnigibson import
+   died). Fixed by `pip install 'coverage>=7.6'` + `docker commit` (entrypoint restored manually —
+   plain `docker commit` after `--entrypoint bash` clobbers it).
+2. Asset cache `~/.cache/vla-eval/assets/behavior1k` held 2025 data (behavior-1k-assets 3.7.2rc1).
+   v3.9.1 needs behavior-1k-assets 3.9.0 + `2026-challenge-task-instances/metadata/available_tasks.yaml`.
+   Old assets kept at `behavior-1k-assets-3.7.2rc1.bak` (33G — delete to reclaim). Cache dirs are
+   root-owned (written by container); mutate them via `docker run -v ...` not host mv.
+   In-container python needs `LD_LIBRARY_PATH=/opt/conda/envs/behavior/lib` (libstdc++ CXXABI clash).
+
+Client run (benchmark here, cosmos server on the other machine, port 8000 reachable):
+
+```bash
+cd vla-evaluation-harness
+uv run vla-eval run -c ../configs/behavior1k/eval.yaml \
+    --server-url ws://<server-host>:8000 \
+    --accept-license behavior-dataset-tos --gpus 0 --yes
+```
+
+Server contract: R1Pro, 23-D absolute joint positions
+(`base[0:3]+torso[3:7]+left_arm[7:14]+left_grip[14:15]+right_arm[15:22]+right_grip[22:23]`),
+cameras head 720² + wrists 480² RGB. No cosmos BEHAVIOR checkpoint exists yet (post-training needed).
 
 Decision: the server lives **out-of-tree** (here, not inside the harness submodule), with the
 uv-script header pointing at both submodules via relative `path` sources. Move it in-tree on a
@@ -74,6 +113,8 @@ uv run vla-eval test -c ../configs/cosmos_policy/libero.yaml            # from h
 - [ ] 1-episode LIBERO run, then compare success rate vs cosmos native eval (seeds 195/196/197,
       LIBERO-10: paper numbers in cosmos-policy/LIBERO.md)
 - [ ] RoboCasa config (needs `secondary_image` — third camera; see `get_action`'s robocasa branch)
-- [ ] BEHAVIOR-1K: harness has `configs/benchmarks/behavior1k/` + `behavior1k_baseline.py` server
-      example; no cosmos BEHAVIOR checkpoint exists — likely requires post-training (see
-      nvidia-cosmos/cosmos-cookbook) before serving is meaningful.
+- [ ] BEHAVIOR-1K: client side prepared on this machine (see "BEHAVIOR-1K client" above) —
+      submodules initialized, harness env synced, image fixed, v3.9 assets fetched,
+      `configs/behavior1k/eval.yaml` added. Server side: no cosmos BEHAVIOR checkpoint exists —
+      likely requires post-training (see nvidia-cosmos/cosmos-cookbook) before serving is
+      meaningful; harness `behavior1k_baseline.py` (zero-action) is the server smoke reference.

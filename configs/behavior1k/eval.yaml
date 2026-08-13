@@ -1,0 +1,52 @@
+# BEHAVIOR-1K client config — benchmark runs HERE (Docker), model server runs on the OTHER machine.
+#
+# Usage (from vla-evaluation-harness/ so the vla-eval CLI resolves):
+#   uv run vla-eval run -c ../configs/behavior1k/eval.yaml \
+#       --server-url ws://<server-host>:8000 \
+#       --accept-license behavior-dataset-tos --gpus 0 --yes
+#
+# Notes:
+# - `server.url` below is a placeholder; always pass --server-url (or edit this file).
+#   The cosmos server on the other machine must listen on 0.0.0.0 and be reachable
+#   (harness serve default port 8000; check http://<server-host>:8000/health first).
+# - The local behavior1k image is a v3.9.1 build (2026 challenge stack, 100 tasks,
+#   R1Pro 23-D absolute-joint actions). Asset cache must hold behavior-1k-assets 3.9.0
+#   + 2026-challenge-task-instances (see ~/.cache/vla-eval/assets/behavior1k).
+# - Single GPU only (--gpus 0): multi-GPU triggers Isaac Sim "Multiple ICDs" instability.
+
+server:
+  url: "ws://REPLACE-WITH-SERVER-HOST:8000"
+
+docker:
+  image: ghcr.io/allenai/vla-evaluation-harness/behavior1k:latest
+  env:
+    - "NVIDIA_DRIVER_CAPABILITIES=all"
+    - "OMNIGIBSON_HEADLESS=1"
+    - "OMNI_KIT_ACCEPT_EULA=YES"
+    # Pin Vulkan to the toolkit-injected NVIDIA ICD; two visible ICDs segfault Isaac Sim.
+    - "VK_ICD_FILENAMES=/etc/vulkan/icd.d/nvidia_icd.json"
+  volumes:
+    # Host asset cache -> gm.DATA_PATH inside the container (writable for first-run fetch).
+    - "${oc.env:VLA_EVAL_ASSETS_CACHE,${oc.env:VLA_EVAL_HOME,${oc.env:XDG_CACHE_HOME,${oc.env:HOME}/.cache}/vla-eval}/assets}/behavior1k:/app/BEHAVIOR-1K/datasets"
+
+output_dir: "./results/behavior1k"
+
+benchmarks:
+  # Smoke: 1 task x 1 episode. For a fuller run, widen `tasks`, raise
+  # episodes_per_task, and raise/drop max_steps (official default 5000).
+  - benchmark: "vla_eval.benchmarks.behavior1k.benchmark:Behavior1KBenchmark"
+    subname: turning_on_radio
+    episodes_per_task: 1
+    params:
+      tasks:
+        - turning_on_radio
+      partial_scene_load: true
+      send_proprio: false
+      max_steps: 2000
+      task_instance_id: 1
+      # v3.9 dataset split: train | public_test (default) | hidden_test.
+      # Split contents differ per task: train ships instance ids 0..N, public_test ships
+      # e.g. 303-320 (turning_on_radio). instance 1 only exists in train — keep these two
+      # fields consistent or reset() dies with FileNotFoundError.
+      task_instance_mode: train
+    action_dim: 23
