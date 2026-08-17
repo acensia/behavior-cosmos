@@ -71,6 +71,7 @@ from vla_eval.specs import (
     IMAGE_RGB,
     LANGUAGE,
     POSITION_DELTA,
+    RAW,
     ROTATION_AA,
     DimSpec,
 )
@@ -89,6 +90,33 @@ _CAMERA_PROMPT_NAMES = {
     "left_wrist": "left wrist-mounted camera",
     "right_wrist": "right wrist-mounted camera",
 }
+
+
+# 61-D R1Pro proprio -> 23-D action-layout projection, for serving use_state
+# recipes (initial-state conditioning as action row 0). Must stay byte-identical
+# to Behavior1KLeRobotDataset.state_to_action_layout in the cosmos-framework
+# fork. The harness's behavior1k benchmark builds its proprio vector from
+# OmniGibson's PROPRIOCEPTION_INDICES["R1Pro"] — the same 61-D layout the
+# 2026-challenge-demos recorded as observation.state (verified: the official
+# score_utils._resolve_lerobot_state_indices reads the demos with those
+# indices), so one projection serves both.
+_R1PRO_STATE_DIM = 61
+_R1PRO_STATE_TO_ACTION_INDEX = np.array(
+    [0, 1, 2, 53, 54, 55, 56, 3, 4, 5, 6, 7, 8, 9, 24, 28, 29, 30, 31, 32, 33, 34, 50],
+    dtype=np.int64,
+)
+_R1PRO_GRIPPER_ACTION_DIMS = (14, 22)
+_R1PRO_GRIPPER_APERTURE_MAX = 0.05
+
+
+def _r1pro_state_to_action_layout(state: np.ndarray) -> np.ndarray:
+    state = np.asarray(state, dtype=np.float32)
+    if state.shape[-1] != _R1PRO_STATE_DIM:
+        raise ValueError(f"Expected {_R1PRO_STATE_DIM}D state, got {state.shape[-1]}D.")
+    row = state[..., _R1PRO_STATE_TO_ACTION_INDEX]
+    for g in _R1PRO_GRIPPER_ACTION_DIMS:
+        row[..., g] = np.clip(2.0 * (row[..., g] / _R1PRO_GRIPPER_APERTURE_MAX) - 1.0, -1.0, 1.0)
+    return row
 
 
 def _append_prompt_sentence(prompt: str, sentence: str) -> str:
@@ -319,15 +347,20 @@ class Cosmos3PolicyModelServer(PredictModelServer):
             time.sleep(3.0)
         raise TimeoutError(f"cosmos action server did not come up within {timeout:.0f}s")
 
-    def _post_predict(self, image_b64: str, prompt: str) -> list[list[float]]:
-        payload = json.dumps(
-            {
-                "image": image_b64,
-                "prompt": prompt,
-                "domain_name": self.domain_name,
-                "image_size": self.image_size,
-            }
-        ).encode("utf-8")
+    def _post_predict(
+        self, image_b64: str, prompt: str, initial_state: list[float] | None = None
+    ) -> list[list[float]]:
+        body_dict: dict[str, Any] = {
+            "image": image_b64,
+            "prompt": prompt,
+            "domain_name": self.domain_name,
+            "image_size": self.image_size,
+        }
+        if initial_state is not None:
+            # use_state serving: the cosmos server conditions action row 0 on this
+            # raw action-layout vector ("Case B") and strips it from the output.
+            body_dict["initial_state"] = initial_state
+        payload = json.dumps(body_dict).encode("utf-8")
         req = urllib.request.Request(
             self.server_url + "/predict",
             data=payload,
@@ -429,6 +462,22 @@ class Cosmos3PolicyModelServer(PredictModelServer):
             out[t, 6] = self._remap_gripper(float(arr[t, 9]))
         return out
 
+    def _proprio_to_initial_state(self, obs: Observation) -> list[float]:
+        """Harness proprio -> raw 23-D action-layout row for use_state serving."""
+        state = obs.get("states", obs.get("state"))
+        arr = None if state is None else np.asarray(state, dtype=np.float32).flatten()
+        if arr is None or arr.size != _R1PRO_STATE_DIM:
+            # `vla-eval test`'s stub obs sends an 8-D "state"; real benchmarks
+            # with send_proprio send the 61-D R1Pro vector. Zeros keep the
+            # request shape training-faithful for smoke runs.
+            logger.warning(
+                "Proprio missing or wrong size (%s); substituting zeros(%d)",
+                "absent" if arr is None else arr.size,
+                _R1PRO_STATE_DIM,
+            )
+            arr = np.zeros(_R1PRO_STATE_DIM, dtype=np.float32)
+        return _r1pro_state_to_action_layout(arr).tolist()
+
     def _remap_gripper(self, g: float) -> float:
         """closed_loop_eval._remap_gripper: model raw -> LIBERO [-1,1], negative=open."""
         if self.gripper_mode == "zero_one":
@@ -449,7 +498,14 @@ class Cosmos3PolicyModelServer(PredictModelServer):
         buf = io.BytesIO()
         Image.fromarray(dummy).save(buf, format="PNG")
         b64 = base64.b64encode(buf.getvalue()).decode("ascii")
-        self._post_predict(b64, self._augment_prompt("pick up the object"))
+        initial_state = None
+        if self.send_proprio:
+            # Exercise the chunk+1 conditioned path so warmup compiles/validates
+            # the same shapes real requests will use.
+            initial_state = self._proprio_to_initial_state(
+                {"states": np.zeros(_R1PRO_STATE_DIM, dtype=np.float32)}
+            )
+        self._post_predict(b64, self._augment_prompt("pick up the object"), initial_state=initial_state)
         logger.info("Warmup complete")
 
     # ------------------------------------------------------------------
@@ -467,7 +523,10 @@ class Cosmos3PolicyModelServer(PredictModelServer):
         return {"position": POSITION_DELTA, "rotation": ROTATION_AA, "gripper": GRIPPER_CLOSE_POS}
 
     def get_observation_spec(self) -> dict[str, DimSpec]:
-        return {"image": IMAGE_RGB, "language": LANGUAGE}
+        spec: dict[str, DimSpec] = {"image": IMAGE_RGB, "language": LANGUAGE}
+        if self.send_proprio:
+            spec["state"] = RAW
+        return spec
 
     def predict(self, obs: Observation, ctx: SessionContext) -> Action:
         images: dict[str, np.ndarray] = obs.get("images", {})
@@ -475,7 +534,8 @@ class Cosmos3PolicyModelServer(PredictModelServer):
             raise ValueError("No images in observation")
         image_b64 = self._encode_concat_view(images)
         prompt = self._augment_prompt(obs.get("task_description", ""))
-        raw_chunk = self._post_predict(image_b64, prompt)
+        initial_state = self._proprio_to_initial_state(obs) if self.send_proprio else None
+        raw_chunk = self._post_predict(image_b64, prompt, initial_state=initial_state)
         return {"actions": self._chunk_to_env_actions(raw_chunk)}
 
 

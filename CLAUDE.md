@@ -195,13 +195,14 @@ srun -p h100 --gres=gpu:1 --cpus-per-task=8 --mem=128G --time=01:00:00 \
       machines; branches pushed to `acensia/behavior-cosmos@feat/behavior1k-edge-finetune`
       + `acensia/cosmos-framework@feat/behavior1k-edge-posttrain` (.gitmodules points at
       the fork — the submodule commit doesn't exist upstream).
-- [ ] **Serve the fine-tune**: serve straight from DCP (skip `export_model` — its
-      `_build_edge_policy_metadata` expects the internal dataloader layout and crashes on
-      the OSS `PackingDataLoader` shape). Update the wrapper for behavior1k SFT serving:
-      camera composite must switch to the TRAINING layout (head top 720², wrists 360²
-      below → 512×768 canvas) + byte-identical prompt sentence
-      (`Behavior1KLeRobotDataset.CONCAT_VIEW_LAYOUT_DESCRIPTION`), NOT the zero-shot
-      256×768 horizontal strip in `configs/cosmos3_policy/behavior1k.yaml`.
+- [x] **Serve the fine-tune** (2026-08-17): `configs/cosmos3_policy/behavior1k_sft.yaml`
+      serves the vision-only iter-2000 DCP directly (skip `export_model` — its
+      `_build_edge_policy_metadata` crashes on the OSS `PackingDataLoader` shape).
+      Training-layout composite (head top, wrists below → 512×768) + byte-identical
+      framing sentence via the shim's `COSMOS3_VIEW_DESCRIPTION` injection.
+      `scripts/serve_behavior1k_sft.sbatch` runs it long-lived on ws://<node>:8000
+      (CONFIG env overridable). Served OK as job 171048 (cancelled 08-18 in favor of
+      the state checkpoint below).
 - [x] **State-conditioned recipe added** (2026-08-17): the vision-only fine-tune ignores the
       demos' 61-D `observation.state` (Cosmos 3 ingests state via the action channel —
       `use_state` prepends state as a conditioned action row 0, DROID `joint_pos` precedent;
@@ -214,10 +215,28 @@ srun -p h100 --gres=gpu:1 --cpus-per-task=8 --mem=128G --time=01:00:00 \
       (row 0 conditioned). TOML_FILE now overridable in both launchers; new
       `*_state{,_2gpu}.toml` + `scripts/train_behavior1k_edge_state{,_2gpu}.sbatch` +
       `scripts/smoke_behavior1k_edge_state.sh`. Retrain required (old ckpt never saw a state
-      row). NOTE serving the state ckpt needs wrapper work: map harness proprio → same 23-D
-      action-layout row 0 + `send_proprio: true` (libero server has no use_state path —
-      mirror `action_policy_server_robolab.py` lines 520-540, strip row 0 from output);
-      harness proprio layout is UNVERIFIED vs the demos' 61-D state ordering — validate first.
+      row); running as job 171279 (iter 500 saved 08-17 21:28, saves every 500 to 2000).
+- [x] **State-conditioned SERVING wired & smoke-passed** (2026-08-18):
+      - Proprio layout VALIDATED: harness behavior1k proprio = OmniGibson
+        `PROPRIOCEPTION_INDICES["R1Pro"]` (61-D; benchmark sets `proprio_obs` to those
+        keys) == the demos' 61-D `observation.state` ordering (official
+        `score_utils._resolve_lerobot_state_indices` reads the demos with the same
+        indices; its 256-D branch is only the OLD release). The training-side
+        `state_to_action_layout` projection therefore applies verbatim at serve time.
+      - cosmos server (fork branch, `action_policy_server_libero.py`): optional
+        per-request `initial_state` (raw action-layout vector) → action rows become
+        chunk+1 with row 0 = state ("Case B" sequence plan), JSON prompt row count
+        matches, row 0 stripped from the returned chunk. No CLI flag needed.
+      - wrapper: `send_proprio: true` projects `obs["states"]` 61-D → 23-D
+        (`_r1pro_state_to_action_layout`, byte-identical indices + gripper
+        aperture→[-1,1]) and POSTs it as `initial_state`; warmup exercises the
+        conditioned path; `vla-eval test`'s 8-D stub state → warn + zeros(61) fallback.
+      - `configs/cosmos3_policy/behavior1k_sft_state.yaml` (iter_000000500, experiment
+        `action_policy_behavior1k_edge_state`); smoke `vla-eval test` PASSED (3 steps,
+        success=True, 99 s). Serving as job 171351 (`sbatch --job-name=b1k-sft-state-serve
+        --export=ALL,CONFIG=configs/cosmos3_policy/behavior1k_sft_state.yaml
+        scripts/serve_behavior1k_sft.sbatch`). Bump `checkpoint_path` iter as training
+        checkpoints land.
 - [ ] Scale up: more tasks via `stage_behavior1k_task.py --task N` (~2 GB each), swap
       BEHAVIOR1K_ROOT to a merged root or multiple dataset entries.
 - [ ] **User runs the DROID smoke** (`scripts/smoke_droid_edge.sh`) if wanted

@@ -12,9 +12,13 @@
 # Binds ws://0.0.0.0:8000 — point the harness at ws://<node>:8000 (the node
 # name is echoed below), tunneling if evaluating from outside the cluster.
 # Submit from the repo root: sbatch scripts/serve_behavior1k_sft.sbatch
+# Override the served config with:
+#   sbatch --export=ALL,CONFIG=configs/cosmos3_policy/behavior1k_sft_state.yaml \
+#     scripts/serve_behavior1k_sft.sbatch
 set -euo pipefail
 REPO_ROOT="${REPO_ROOT:-/mnt/cepheid/users/acensia/nvidia/behavior-cosmos}"
+CONFIG="${CONFIG:-configs/cosmos3_policy/behavior1k_sft.yaml}"
 cd "$REPO_ROOT"
-echo ">>> serving on ws://$(hostname):8000"
+echo ">>> serving $CONFIG on ws://$(hostname):8000"
 exec uv run servers/cosmos3_policy_server.py \
-  --config configs/cosmos3_policy/behavior1k_sft.yaml --address 0.0.0.0:8000
+  --config "$CONFIG" --address 0.0.0.0:8000

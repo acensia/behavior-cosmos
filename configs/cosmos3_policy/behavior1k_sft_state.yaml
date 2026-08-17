@@ -1,0 +1,45 @@
+# Cosmos 3 Edge — BEHAVIOR-1K STATE-CONDITIONED SFT (turning_on_radio).
+#
+# Serves the use_state fine-tune (action_policy_behavior1k_edge_state) straight
+# from DCP. Identical to behavior1k_sft.yaml except:
+#   - checkpoint: the state run's snapshot (update iter as training progresses;
+#     the run saves every 500 iters to 2000)
+#   - experiment: the _state variant (use_state=True training config)
+#   - send_proprio: true — the harness's 61-D R1Pro proprio vector
+#     (PROPRIOCEPTION_INDICES["R1Pro"] layout == the demos' observation.state)
+#     is projected to the 23-D action layout (state_to_action_layout parity)
+#     and sent as `initial_state`; the cosmos server conditions action row 0
+#     on it ("Case B") and strips that row from the returned chunk.
+#
+# Run from the behavior-cosmos repo root.
+script: "servers/cosmos3_policy_server.py"
+args:
+  checkpoint_path: outputs/train/cosmos3_action_behavior1k/action_sft/action_policy_behavior1k_edge_state/checkpoints/iter_000000500
+  experiment: action_policy_behavior1k_edge_state   # registered on the feat/behavior1k-edge-posttrain branch
+  config_file: ""
+  wan_vae_path: checkpoints/Wan2.2_VAE.pth
+  cosmos_framework_dir: cosmos-framework
+  action_stats_path: ""       # trained raw -> serve raw (passthrough)
+  action_mode: joint_passthrough
+  raw_action_dim: 23
+  domain_name: behavior1k_lerobot
+  format_prompt_as_json: true
+  cameras: [head, left_wrist, right_wrist]
+  camera_layout: head_top_wrists_bottom
+  augment_prompt: false       # bare task text; layout lives in framing (below)
+  caption_style: underscored  # harness humanizes task names; training used raw "turning_on_radio"
+  # MUST stay byte-identical to Behavior1KLeRobotDataset.CONCAT_VIEW_LAYOUT_DESCRIPTION:
+  view_description: "The top row is from the head-mounted camera. The bottom row contains the left and right wrist-mounted camera views, concatenated horizontally."
+  # The experiment config interpolates these env vars at load time:
+  extra_env:
+    BEHAVIOR1K_ROOT: data/behavior1k/task-0000
+    EDGE_HF_PATH: checkpoints/Cosmos3-Edge
+  image_size: 768             # composite height after server-side scale -> 512x768 canvas
+  fps: 30                     # dataset-native fps (training conditioning_fps)
+  num_steps: 30
+  guidance: 1.0
+  seed: 0
+  chunk_size: 16
+  send_proprio: true
+  # NOTE: no `port:` here — the harness bind address comes from run_server's
+  # --address flag (see scripts/serve_behavior1k_sft.sbatch).
