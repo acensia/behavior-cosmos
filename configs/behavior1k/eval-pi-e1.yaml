@@ -1,0 +1,52 @@
+# π0.5 B1K-solution E1: first real episode vs the serving team's PiBehaviorModelServer
+# (docs/pi-behavior/simulation.md §3-4). turning_on_radio (2025 task_id 10 → checkpoint_1),
+# demo-parity train instance 1, full 3000-step budget — the apples-to-apples counterpart of
+# the cosmos SFT parity run (eval-parity-test.yaml).
+#
+# Recording: per-camera videos + trajectory step rows (action/proprio/wall_time — harness
+# fork commit a107825) so the X-Bench viewer bundle (docs/result_report_prompt.md) can be
+# built from the recording DB afterwards.
+#
+# Usage (from vla-evaluation-harness/, --dev REQUIRED so the container runs local src/):
+#   RUN_STAMP=$(date +%Y%m%d-%H%M%S) uv run vla-eval run -c ../configs/behavior1k/eval-pi-e1.yaml \
+#       --accept-license behavior-dataset-tos --gpus 0 --dev --yes
+
+server:
+  url: "ws://10.50.0.173:8001"   # π server; 8000 on that host is Omniverse Nucleus, NOT the model
+
+docker:
+  image: ghcr.io/allenai/vla-evaluation-harness/behavior1k:latest
+  env:
+    - "NVIDIA_DRIVER_CAPABILITIES=all"
+    - "OMNIGIBSON_HEADLESS=1"
+    - "OMNI_KIT_ACCEPT_EULA=YES"
+    - "VK_ICD_FILENAMES=/etc/vulkan/icd.d/nvidia_icd.json"
+    # Watchdog is petted at episode boundaries; a 3000-step episode at ~1 Hz is ~50 min.
+    - "VLA_EVAL_WATCHDOG_TIMEOUT_S=5400"
+  volumes:
+    - "${oc.env:VLA_EVAL_ASSETS_CACHE,${oc.env:VLA_EVAL_HOME,${oc.env:XDG_CACHE_HOME,${oc.env:HOME}/.cache}/vla-eval}/assets}/behavior1k:/app/BEHAVIOR-1K/datasets"
+
+output_dir: "./results/behavior1k-pi/${oc.env:RUN_STAMP,unstamped}"
+
+benchmarks:
+  - benchmark: "vla_eval.benchmarks.behavior1k.benchmark:Behavior1KBenchmark"
+    subname: turning_on_radio_pi_e1
+    episodes_per_task: 1
+    recording:
+      record_step: true
+      record_video: true
+      # 1 frame per env step; 10 fps -> a 3000-step episode plays back in 5 min.
+      video_fps: 10
+    params:
+      tasks:
+        - turning_on_radio
+      partial_scene_load: true
+      # Explicit even though the server HELLO declares it: the π model needs the 61-D proprio.
+      send_proprio: true
+      # 1.5x the ~1956-step reference demo, matching the official budget policy.
+      max_steps: 3000
+      # Demo parity: challenge demos were recorded on train instances; episode 0 of
+      # turning_on_radio = train instance 1.
+      task_instance_id: 1
+      task_instance_mode: train
+    action_dim: 23
