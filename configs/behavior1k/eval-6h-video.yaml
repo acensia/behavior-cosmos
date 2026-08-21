@@ -1,0 +1,55 @@
+# BEHAVIOR-1K ~6-hour-budget eval vs remote cosmos3 server, WITH per-episode video recording.
+# 6 tasks x 1 episode x 1600 steps. Sizing: measured stepping ranges ~0.5-1 step/s depending on
+# scene; worst case (1600/0.54 + 5 min load) * 6 ~= 5.4 h, typical ~3-4 h. Each episode saves an
+# mp4 compositing all three cameras (head full-height left, left/right wrist stacked right —
+# see Behavior1KBenchmark._extract_frame).
+#
+# Usage (from vla-evaluation-harness/):
+#   uv run vla-eval run -c ../configs/behavior1k/eval-6h-video.yaml \
+#       --accept-license behavior-dataset-tos --gpus 0 --yes
+
+server:
+  url: "ws://10.50.0.175:8000"
+
+docker:
+  image: ghcr.io/allenai/vla-evaluation-harness/behavior1k:latest
+  env:
+    - "NVIDIA_DRIVER_CAPABILITIES=all"
+    - "OMNIGIBSON_HEADLESS=1"
+    - "OMNI_KIT_ACCEPT_EULA=YES"
+    - "VK_ICD_FILENAMES=/etc/vulkan/icd.d/nvidia_icd.json"
+    # Watchdog is petted at episode boundaries; keep it above one full-cap episode
+    # (1600 steps @ 0.54 step/s ~= 50 min).
+    - "VLA_EVAL_WATCHDOG_TIMEOUT_S=5400"
+  volumes:
+    - "${oc.env:VLA_EVAL_ASSETS_CACHE,${oc.env:VLA_EVAL_HOME,${oc.env:XDG_CACHE_HOME,${oc.env:HOME}/.cache}/vla-eval}/assets}/behavior1k:/app/BEHAVIOR-1K/datasets"
+
+output_dir: "./results/behavior1k-6h-video/${oc.env:RUN_STAMP,unstamped}"
+
+benchmarks:
+  - benchmark: "vla_eval.benchmarks.behavior1k.benchmark:Behavior1KBenchmark"
+    subname: six_task_6h
+    episodes_per_task: 1
+    recording:
+      record_step: true
+      record_video: true
+      # 1 frame per env step; 10 fps -> a full-cap 1600-step episode plays back in ~2.7 min.
+      video_fps: 10
+    params:
+      # Task names must come from the harness's B50_TASKS list (benchmark.py). B50 spans
+      # only 3 scenes; 2 tasks per scene, turning_on_radio as the known-baseline task.
+      tasks:
+        - turning_on_radio           # house_double_floor_lower
+        - carrying_in_groceries      # house_double_floor_lower
+        - getting_organized_for_work # house_double_floor_upper
+        - setting_mousetraps         # house_double_floor_upper
+        - bringing_water             # house_single_floor
+        - picking_up_toys            # house_single_floor
+      partial_scene_load: true
+      # send_proprio: omitted — orchestrator auto-adopts the server HELLO observation_params
+      # (state-conditioned checkpoints declare send_proprio: true; vision-only ones omit it).
+      max_steps: 1600
+      # Instance 0 exists in the train split for all tasks (available_tasks.yaml).
+      task_instance_id: 0
+      task_instance_mode: train
+    action_dim: 23
