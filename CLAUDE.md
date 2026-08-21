@@ -19,8 +19,14 @@ behavior-cosmos/
 
 ## BEHAVIOR-1K client (this machine runs the benchmark; server runs remotely)
 
-The harness submodule now tracks **acensia/vla-evaluation-harness @ `feat/behavior1k`**
-(`ed7d348`, "Parameterize the BEHAVIOR-1K stack versions and support the v3.9+ API") — the
+Docs: `docs/behavior1k-client.md` (machine setup, image/asset surgery) and
+`docs/behavior1k-cosmos3-evaluation.md` (pipeline spec: camera/instruction/proprio inputs,
+action interface, inference structure, current eval conditions and numbers).
+
+The harness submodule checkout is **acensia/vla-evaluation-harness, branch
+`feat/behavior1k-eval-fixes` @ `48baf59`** (2026-08-17 merge of `2423281` demo-parity
+rendering/physics/instance fixes + `8a6ce35` og.clear + `4c2ca03` 3-camera video, all on top of
+`ed7d348` "Parameterize the BEHAVIOR-1K stack versions and support the v3.9+ API") — the
 user's fork adding v3.9/Isaac Sim 6.0.1 support. Based on upstream `92c165b`, 4 commits behind
 upstream/main `e1ee9ad`; `acensia/main` mirrors upstream (incl. #118 worv-ai image-mirror
 fallback). See the fork's `docs/reproductions/behavior1k.md` for the Isaac Sim / Python /
@@ -28,7 +34,10 @@ torch / BEHAVIOR-1K matched-combo table and `--behavior1k-src` build flow.
 
 The local Docker image `ghcr.io/allenai/vla-evaluation-harness/behavior1k:latest` is a
 **locally-built v3.9.1 / 2026-challenge stack** (Isaac Sim 6.0.1, torch 2.11); its baked-in
-`benchmark.py` is byte-identical to `ed7d348`, so no `--dev` / rebuild is needed. ghcr pull is
+`benchmark.py` matches `ed7d348`, but the submodule has moved on (`8a6ce35` og.clear() between
+task switches — without it every task after the first dies with "Simulator must be stopped
+before loading scene!"; `4c2ca03` 3-camera composite episode video) — **always run with
+`--dev`** so the container uses local `src/`. ghcr pull is
 denied (license-gated) — do not delete this image; backup tag `behavior1k:pre-coverage-fix-backup`.
 Two client-side fixes were applied (2026-08-13):
 
