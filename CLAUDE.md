@@ -237,6 +237,29 @@ srun -p h100 --gres=gpu:1 --cpus-per-task=8 --mem=128G --time=01:00:00 \
         --export=ALL,CONFIG=configs/cosmos3_policy/behavior1k_sft_state.yaml
         scripts/serve_behavior1k_sft.sbatch`). Bump `checkpoint_path` iter as training
         checkpoints land.
+- [ ] **π0.5 B1K-solution eval planned & documented** (2026-08-21): evaluate
+      IliaLarchenko/behavior-1k-solution (1st place 2025 BEHAVIOR Challenge, modified
+      π0.5, 26% on B50; ungated HF ckpts `IliaLarchenko/behavior_submission`, 4
+      task-split ckpts + norm stats/FAST tokenizer bundled) on the harness behavior1k
+      benchmark, B50 × Isaac Sim 6.0. Two-team split docs in `docs/pi-behavior/`
+      (README = plan/contract, serving.md = server team, simulation.md = runner team).
+      Key facts verified: model is task-embedding conditioned (2025 task_id 0-49;
+      turning_on_radio=10 → checkpoint_1; make_microwave_popcorn=40); serve via
+      solution's `scripts/serve_b1k.py` (websocket, 1×23-D action/request, tricks
+      server-side); obs contract = 2025 raw 256-D `robot_r1::proprio` (wrapper repacks
+      the harness 61-D — index table in serving.md) + 3 `robot_r1::…` cams; runner
+      side ALREADY PREPARED on the RTX 4090 box (this repo's `feat/behavior1k-4090`
+      branch, commit fac8799, `docs/behavior1k-client.md`): local Isaac 6.0.1/OmniGibson
+      3.9.1 image (built from a local 6.0.1-capable B1K tree that lives on that box;
+      benchmark code byte-identical to harness ed7d348; coverage-fix docker-committed,
+      ghcr pull denied — keep backup tags), 33 GB v3.9 assets, client smoke verified.
+      Remaining runner delta: refresh image to harness 2423281 (demo-parity) or eval
+      both models on the old image; set send_proprio true + server.url. Wrapper
+      `servers/pi_behavior_server.py` NOT yet written (mirror cosmos3 wrapper,
+      chunk_size=1, spec joints/23). thirdparty/openpi submodule (currently upstream
+      main) has wensi-ai/openpi@behavior fetched as remote `behavior` — the challenge
+      π0.5-baseline plan (superseded by the solution model, kept as fallback) lives in
+      conversation history 2026-08-21.
 - [ ] Scale up: more tasks via `stage_behavior1k_task.py --task N` (~2 GB each), swap
       BEHAVIOR1K_ROOT to a merged root or multiple dataset entries.
 - [ ] **User runs the DROID smoke** (`scripts/smoke_droid_edge.sh`) if wanted
