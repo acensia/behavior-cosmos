@@ -1,0 +1,29 @@
+# π0.5 b1k-solution — BEHAVIOR-1K serving (turning_on_radio, checkpoint_1).
+#
+# Serves IliaLarchenko/behavior-1k-solution (1st place, 2025 BEHAVIOR Challenge)
+# via servers/pi_behavior_server.py: spawns the solution's scripts/serve_b1k.py
+# (JAX π0.5, msgpack-WebSocket) in thirdparty/behavior-1k-solution/.venv and
+# translates per step. One 23-D R1Pro action per request (chunk_size 1 — the
+# receding horizon / inpainting / correction tricks live in their server).
+#
+# Single-task mode: task_id 10 == turning_on_radio (2025 numbering) pins the
+# task embedding at spawn; the wrapper also derives the id per-observation from
+# task_description, so this is belt-and-braces. For multi-task (B50) serving,
+# drop task_id, stage all four checkpoints, and set task_checkpoint_mapping to
+# an edited copy of the solution's task_checkpoint_mapping.json.
+#
+# Benchmark side MUST set send_proprio: true (docs/pi-behavior/simulation.md).
+# Run from the behavior-cosmos repo root.
+script: "servers/pi_behavior_server.py"
+args:
+  checkpoint_dir: checkpoints/pi-behavior/checkpoint_1
+  solution_dir: thirdparty/behavior-1k-solution
+  policy_config: pi_behavior_b1k_fast
+  task_id: 10                 # turning_on_radio (2025 task list)
+  task_checkpoint_mapping: ""
+  num_steps: 20               # denoising steps, their serve default
+  apply_eval_tricks: true     # correction rules + gripper-variation checks (their submission setting)
+  xla_mem_fraction: 0.5
+  chunk_size: 1
+  # NOTE: no `port:` here — the harness bind address comes from run_server's
+  # --address flag (see scripts/serve_behavior1k_sft.sbatch pattern).
