@@ -44,7 +44,7 @@ episodes, 30 fps, **3.27 TB** total. Per frame:
 | field | shape / value |
 |---|---|
 | `action` | 23-D float — see layout below |
-| `observation.state` | 61-D (unused by this recipe) |
+| `observation.state` | 61-D (unused by the vision-only recipe; consumed by the `_state` variant, §6) |
 | `observation.rgb.zed_link_camera_0` | head, 720×720 |
 | `observation.rgb.left/right_realsense_link_camera_0` | wrists, 480×480 |
 
@@ -249,7 +249,10 @@ Config: `configs/cosmos3_policy/behavior1k_sft.yaml` (points at
 `iter_000002000`, `experiment: action_policy_behavior1k_edge`, fps 30,
 chunk 16, `image_size: 768`). Note: **no `port:` key** — the standalone
 `run_server` rejects it; bind via `--address` in
-`scripts/serve_behavior1k_sft.sbatch` (1 GPU, 3-day limit, ws://\<node\>:8000).
+`scripts/serve_behavior1k_sft.sbatch` (1 GPU, 3-day limit, ws://\<node\>:8000;
+`CONFIG` env picks the yaml). Served OK as job 171048, then **cancelled
+2026-08-18 in favor of the state-conditioned checkpoint** (§6) — the yaml and
+checkpoints remain usable as the vision-only baseline.
 
 Contract checks that already bit us once:
 
@@ -263,13 +266,26 @@ Contract checks that already bit us once:
 A golden-trajectory probe (real demo frames → live server vs. ground-truth
 actions) validated the whole path: 0.99+ correlation per joint block.
 
-## 6. State-conditioned variant (`action_policy_behavior1k_edge_state`)
+## 6. State-conditioned variant (`action_policy_behavior1k_edge_state`) — CURRENT
 
-The recipe above is vision-only — the demos' 61-D `observation.state` never
-reaches the model (see the "61-D Blind Spot" findings memo). Cosmos 3 ingests
-robot state through the *action channel*: with `use_state=True` the current
-state, expressed in the action layout, is prepended as action row 0 and the
-transform marks it as a condition frame (held fixed during denoising — the
+**This is the active recipe** (training + serving) as of 2026-08-18; §1–§5
+describe the vision-only run it supersedes, kept as the baseline. Deltas at a
+glance — everything not listed is identical (data, canvas, prompt, TOML sizes,
+launch chain):
+
+| | vision-only (§1–§5, done) | state-conditioned (current) |
+|---|---|---|
+| experiment | `action_policy_behavior1k_edge` | `action_policy_behavior1k_edge_state` (separate ckpt dir, no resume collision) |
+| dataset | `use_state=False` — 61-D `observation.state` never read | `use_state=True` — state projected 61→23-D, prepended as conditioned action row 0 |
+| action rows / frames | 16 / 17 | 17 / 17 → transform "Case B": row 0 conditioned, rows 1–16 predicted |
+| serving | `behavior1k_sft.yaml`, images only (job 171048, cancelled) | `behavior1k_sft_state.yaml`, `send_proprio: true` → per-request `initial_state` (job 171351) |
+| training run | 2000 iters done 08-15, loss → 0.88 | job 171279 (08-17→08-18, cancelled at iter ~1703): loss plateaued ~0.7–1.0 **already by iter ~400** — the conditioned state row makes near-term actions much easier to fit; ckpts at 500/1000/1500 |
+
+The vision-only recipe never used the demos' 61-D `observation.state` (see the
+"61-D Blind Spot" findings — §6 of this doc is their resolution). Cosmos 3
+ingests robot state through the *action channel*: with `use_state=True` the
+current state, expressed in the action layout, is prepended as action row 0 and
+the transform marks it as a condition frame (held fixed during denoising — the
 DROID `joint_pos` recipe's mechanism). The `_state` experiment enables this:
 
 - `Behavior1KLeRobotDataset(use_state=True)` reads `observation.state` and
@@ -288,13 +304,38 @@ DROID `joint_pos` recipe's mechanism). The `_state` experiment enables this:
 - Launch: same launchers with `TOML_FILE=examples/toml/sft_config/action_policy_behavior1k_edge_state{,_2gpu}.toml`,
   or from the parent repo `sbatch scripts/train_behavior1k_edge_state.sbatch`
   (smoke: `scripts/smoke_behavior1k_edge_state.sh`).
-- **Serving the state checkpoint needs wrapper changes** (not yet done): send
-  proprio from the harness, map it onto the same 23-D action-layout row, fill
-  action row 0, and strip it from the returned chunk — mirror
-  `action_policy_server_robolab.py`'s `use_state` handling; the libero server
-  script the wrapper spawns has no such path today. Caveat: the harness's
-  proprio layout is NOT verified to equal the demos' 61-D `observation.state`
-  ordering — validate the mapping against demo data before trusting it.
+- **Training run** (job 171279, started 2026-08-17): required a full retrain —
+  the vision-only checkpoint never saw a conditioned state row. Same speed
+  (~45.5 s/iter, global batch 512, 4×H100); loss 13.9 → ~0.9 plateau by iter
+  ~400 (vs. iter ~2000 for vision-only to reach 0.88). Checkpoints save every
+  500 to the `_state` dir; the job was **cancelled 2026-08-18 at iter ~1703**
+  (loss ~0.85–1.1), leaving iters 500/1000/1500. To finish, resubmit —
+  auto-resume picks up `latest_checkpoint.txt`.
+
+### Serving the state checkpoint (wired & smoke-passed 2026-08-18)
+
+- **Proprio layout VALIDATED**: harness behavior1k proprio = OmniGibson
+  `PROPRIOCEPTION_INDICES["R1Pro"]` (61-D) == the demos' 61-D
+  `observation.state` ordering (official `score_utils._resolve_lerobot_state_indices`
+  reads the demos with the same indices; its 256-D branch is only the old
+  release). The training-side projection applies verbatim at serve time.
+- **cosmos server** (fork branch, `action_policy_server_libero.py`): accepts an
+  optional per-request `initial_state` (raw action-layout vector) → action rows
+  become chunk+1 with row 0 = state ("Case B" sequence plan), JSON prompt row
+  count matches, row 0 stripped from the returned chunk. No CLI flag needed —
+  requests without `initial_state` behave exactly as before.
+- **wrapper**: `send_proprio: true` projects the harness's 61-D `obs["states"]`
+  → 23-D via `_r1pro_state_to_action_layout` (byte-identical indices + gripper
+  aperture→±1 rescale as training) and POSTs it as `initial_state`; warmup
+  exercises the conditioned path; `vla-eval test`'s 8-D stub state → warn +
+  zeros(61) fallback.
+- Config: `configs/cosmos3_policy/behavior1k_sft_state.yaml`
+  (`experiment: action_policy_behavior1k_edge_state`, `checkpoint_path` at
+  `iter_000000500` — **bump as later checkpoints land**). Smoke `vla-eval test`
+  PASSED (3 steps, success=True, 99 s). Long-lived serve: same
+  `serve_behavior1k_sft.sbatch` with
+  `--export=ALL,CONFIG=configs/cosmos3_policy/behavior1k_sft_state.yaml`
+  (running as job 171351).
 
 ## 7. Gotchas index
 
