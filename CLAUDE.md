@@ -254,7 +254,22 @@ srun -p h100 --gres=gpu:1 --cpus-per-task=8 --mem=128G --time=01:00:00 \
       benchmark code byte-identical to harness ed7d348; coverage-fix docker-committed,
       ghcr pull denied — keep backup tags), 33 GB v3.9 assets, client smoke verified.
       Remaining runner delta: refresh image to harness 2423281 (demo-parity) or eval
-      both models on the old image; set send_proprio true + server.url. Wrapper
+      both models on the old image; set send_proprio true + server.url.
+- [x] **π0.5 b1k-solution SERVING wired & smoke-PASSED** (2026-08-21, h100 job 174265:
+      `vla-eval test -c configs/pi_behavior/behavior1k.yaml` → 3 steps, success=True,
+      67 s). `thirdparty/behavior-1k-solution` submodule → acensia fork branch
+      `chore/env-pins` (adds chex+pytest deps + uv.lock: openpi imports them
+      undeclared, and a bare `uv pip install chex` drags jax past the ==0.5.3 pin);
+      env = `uv sync --extra dev` + `uv pip install -e BEHAVIOR-1K/bddl -e
+      "BEHAVIOR-1K/OmniGibson[eval]"` (import-only usage, no Isaac boot; login node
+      OK). checkpoint_1 (12 GB) at `checkpoints/pi-behavior/checkpoint_1`.
+      `servers/pi_behavior_server.py` spawns the solution's `scripts/serve_b1k.py`
+      (tyro: boolean flags are `--apply-eval-tricks`/`--no-...`, NOT `=True`) and
+      speaks its msgpack-WS protocol (metadata frame on connect; `{"reset": True}`
+      gets NO reply; `/healthz` readiness); 61-D→256-D proprio repack verified
+      against the live 2025 `PROPRIOCEPTION_INDICES` at runtime. Serve long-lived via
+      `sbatch scripts/serve_pi_behavior.sbatch` (ws://<node>:8000). Benign teardown
+      noise: smoke prints an "Event loop is closed" ignored-exception AFTER results. Wrapper
       `servers/pi_behavior_server.py` NOT yet written (mirror cosmos3 wrapper,
       chunk_size=1, spec joints/23). thirdparty/openpi submodule (currently upstream
       main) has wensi-ai/openpi@behavior fetched as remote `behavior` — the challenge

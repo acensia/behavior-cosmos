@@ -255,7 +255,8 @@ class PiBehaviorModelServer(PredictModelServer):
                 "scripts/serve_b1k.py",
                 f"--port={self._port}",
                 f"--num-steps={num_steps}",
-                f"--apply-eval-tricks={apply_eval_tricks}",
+                # tyro booleans are flag-style, not --flag=True
+                "--apply-eval-tricks" if apply_eval_tricks else "--no-apply-eval-tricks",
             ]
             if task_id is not None:
                 cmd.append(f"--task-id={task_id}")

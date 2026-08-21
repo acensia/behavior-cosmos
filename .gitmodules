@@ -19,4 +19,5 @@
 	url = git@github.com:acensia/openpi
 [submodule "thirdparty/behavior-1k-solution"]
 	path = thirdparty/behavior-1k-solution
-	url = https://github.com/IliaLarchenko/behavior-1k-solution
+	url = git@github.com:acensia/behavior-1k-solution
+	branch = chore/env-pins
