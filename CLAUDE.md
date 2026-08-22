@@ -270,13 +270,16 @@ srun -p h100 --gres=gpu:1 --cpus-per-task=8 --mem=128G --time=01:00:00 \
       against the live 2025 `PROPRIOCEPTION_INDICES` at runtime. Serve long-lived via
       `sbatch scripts/serve_pi_behavior.sbatch` (PORT env overridable — shared DGX
       nodes: 8000 was taken on DGX-H100-10). Benign teardown noise: smoke prints an
-      "Event loop is closed" ignored-exception AFTER results. SERVING as job 174271
-      on **ws://DGX-H100-10:8001** (health 200 verified from login-1; 3-day limit →
-      expires ~2026-08-24, resubmit with `sbatch --export=ALL,PORT=8001
-      scripts/serve_pi_behavior.sbatch`). Cosmos serve job 171351 ended (3-day
-      limit) — resubmit its sbatch if the cosmos side is needed again. Wrapper
-      `servers/pi_behavior_server.py` NOT yet written (mirror cosmos3 wrapper,
-      chunk_size=1, spec joints/23). thirdparty/openpi submodule (currently upstream
+      "Event loop is closed" ignored-exception AFTER results. SERVING as job 174749
+      on **ws://DGX-H100-8:8001** = ws://10.50.0.171:8001 (health 200 verified from
+      login-1; 3-day limit → expires ~2026-08-25). User asked for a reserved node:
+      the `multi-node` slurm reservation covers DGX-H100-[1-8] (acensia on its user
+      list; earlier job 174271 landed on non-reserved DGX-H100-10) — resubmit with
+      `sbatch --reservation=multi-node -w DGX-H100-8 --export=ALL,PORT=8001
+      scripts/serve_pi_behavior.sbatch` (pick any reserved node with free GPUs:
+      `squeue -w DGX-H100-N -t R -o %b`). Cosmos serve job 171351 ended (3-day
+      limit) — resubmit its sbatch if the cosmos side is needed again.
+      thirdparty/openpi submodule (currently upstream
       main) has wensi-ai/openpi@behavior fetched as remote `behavior` — the challenge
       π0.5-baseline plan (superseded by the solution model, kept as fallback) lives in
       conversation history 2026-08-21.
