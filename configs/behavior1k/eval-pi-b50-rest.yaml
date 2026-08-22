@@ -1,0 +1,67 @@
+# π0.5 B50 sweep CONTINUATION: the 24 tasks remaining after run 20260822-112629 was
+# watchdog-killed (os._exit 124) while loading task 27 `assembling_gift_baskets`
+# (native Isaac scene-load hang, 90 min no progress). Tasks 1-26 completed there
+# (all FAIL, 3000 steps each) — merge both runs' results for the full B50 picture.
+# The hang suspect runs LAST so a repeat costs only its own slot.
+#
+# Usage (from vla-evaluation-harness/):
+#   RUN_STAMP=$(date +%Y%m%d-%H%M%S) uv run vla-eval run -c ../configs/behavior1k/eval-pi-b50-rest.yaml \
+#       --accept-license behavior-dataset-tos --gpus 0 --dev --yes
+
+server:
+  url: "ws://10.50.0.171:8001"   # π server (serving team's endpoint)
+
+docker:
+  image: ghcr.io/allenai/vla-evaluation-harness/behavior1k:latest
+  env:
+    - "NVIDIA_DRIVER_CAPABILITIES=all"
+    - "OMNIGIBSON_HEADLESS=1"
+    - "OMNI_KIT_ACCEPT_EULA=YES"
+    - "VK_ICD_FILENAMES=/etc/vulkan/icd.d/nvidia_icd.json"
+    - "VLA_EVAL_WATCHDOG_TIMEOUT_S=5400"
+  volumes:
+    - "${oc.env:VLA_EVAL_ASSETS_CACHE,${oc.env:VLA_EVAL_HOME,${oc.env:XDG_CACHE_HOME,${oc.env:HOME}/.cache}/vla-eval}/assets}/behavior1k:/app/BEHAVIOR-1K/datasets"
+
+output_dir: "./results/behavior1k-pi-b50/${oc.env:RUN_STAMP,unstamped}"
+
+benchmarks:
+  - benchmark: "vla_eval.benchmarks.behavior1k.benchmark:Behavior1KBenchmark"
+    subname: b50_sweep_rest
+    episodes_per_task: 1
+    recording:
+      record_step: true
+      record_video: true
+      video_fps: 10
+    params:
+      # B50_TASKS[26:] with the hang suspect moved to the end.
+      tasks:
+        - sorting_household_items
+        - getting_organized_for_work
+        - clean_up_your_desk
+        - setting_the_fire
+        - clean_boxing_gloves
+        - wash_a_baseball_cap
+        - wash_dog_toys
+        - hanging_pictures
+        - attach_a_camera_to_a_tripod
+        - clean_a_patio
+        - clean_a_trumpet
+        - spraying_for_bugs
+        - spraying_fruit_trees
+        - make_microwave_popcorn
+        - cook_cabbage
+        - chop_an_onion
+        - slicing_vegetables
+        - chopping_wood
+        - cook_hot_dogs
+        - cook_bacon
+        - freeze_pies
+        - canning_food
+        - make_pizza
+        - assembling_gift_baskets
+      partial_scene_load: true
+      send_proprio: true
+      max_steps: 3000
+      task_instance_id: 0
+      task_instance_mode: train
+    action_dim: 23
