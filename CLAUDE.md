@@ -270,7 +270,7 @@ srun -p h100 --gres=gpu:1 --cpus-per-task=8 --mem=128G --time=01:00:00 \
       against the live 2025 `PROPRIOCEPTION_INDICES` at runtime. Serve long-lived via
       `sbatch scripts/serve_pi_behavior.sbatch` (PORT env overridable — shared DGX
       nodes: 8000 was taken on DGX-H100-10). Benign teardown noise: smoke prints an
-      "Event loop is closed" ignored-exception AFTER results. SERVING as job 174758
+      "Event loop is closed" ignored-exception AFTER results. SERVING as job 174759
       on **ws://DGX-H100-8:8001** = ws://10.50.0.171:8001 (3-day limit → expires
       ~2026-08-25). User asked for a reserved node: the `multi-node` slurm
       reservation covers DGX-H100-[1-8] (acensia on its user list; earlier job
