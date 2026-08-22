@@ -12,7 +12,9 @@
 #       --accept-license behavior-dataset-tos --gpus 0 --dev --yes
 
 server:
-  url: "ws://10.50.0.173:8001"   # π server; 8000 on that host is Omniverse Nucleus, NOT the model
+  url: "ws://10.50.0.171:8001"   # π server (serving team's endpoint, confirmed 2026-08-22).
+  # NOTE: the two E1 episodes of 2026-08-21/22 ran against ws://10.50.0.173:8001 — a
+  # PiBehaviorModelServer that later went down; .171 is the endpoint the serving team named.
 
 docker:
   image: ghcr.io/allenai/vla-evaluation-harness/behavior1k:latest
