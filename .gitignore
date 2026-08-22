@@ -1,6 +1,7 @@
 checkpoints/
 data/
 outputs/
+logs/pi_behavior_io/
 __pycache__/
 *.lock
 *.out

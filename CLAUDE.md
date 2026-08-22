@@ -270,15 +270,41 @@ srun -p h100 --gres=gpu:1 --cpus-per-task=8 --mem=128G --time=01:00:00 \
       against the live 2025 `PROPRIOCEPTION_INDICES` at runtime. Serve long-lived via
       `sbatch scripts/serve_pi_behavior.sbatch` (PORT env overridable — shared DGX
       nodes: 8000 was taken on DGX-H100-10). Benign teardown noise: smoke prints an
-      "Event loop is closed" ignored-exception AFTER results. SERVING as job 174749
-      on **ws://DGX-H100-8:8001** = ws://10.50.0.171:8001 (health 200 verified from
-      login-1; 3-day limit → expires ~2026-08-25). User asked for a reserved node:
-      the `multi-node` slurm reservation covers DGX-H100-[1-8] (acensia on its user
-      list; earlier job 174271 landed on non-reserved DGX-H100-10) — resubmit with
+      "Event loop is closed" ignored-exception AFTER results. SERVING as job 174758
+      on **ws://DGX-H100-8:8001** = ws://10.50.0.171:8001 (3-day limit → expires
+      ~2026-08-25). User asked for a reserved node: the `multi-node` slurm
+      reservation covers DGX-H100-[1-8] (acensia on its user list; earlier job
+      174271 landed on non-reserved DGX-H100-10) — resubmit with
       `sbatch --reservation=multi-node -w DGX-H100-8 --export=ALL,PORT=8001
       scripts/serve_pi_behavior.sbatch` (pick any reserved node with free GPUs:
       `squeue -w DGX-H100-N -t R -o %b`). Cosmos serve job 171351 ended (3-day
       limit) — resubmit its sbatch if the cosmos side is needed again.
+      **Runner-team eval configs (`eval-pi-e1.yaml`/`eval-pi-b50.yaml` on
+      `feat/behavior1k-4090`) still point at the dead ws://10.50.0.173:8001 —
+      they must bump `server.url`.**
+- [x] **Policy I/O logging + provenance added** (2026-08-22, runner-team request;
+      smoke re-PASSED job 174757): `servers/pi_behavior_server.py` now writes a
+      per-request JSONL (`io_log_dir` arg, default `logs/pi_behavior_io/`,
+      gitignored): `server_start` (provenance), `episode_start`/`episode_end`
+      (episode_id == the runner recording DB's `eid` → 1:1 join), `predict`
+      (step, latency_ms, 23-D action post-tricks, task_description/task_id,
+      raw 61-D proprio, image shapes). Provenance (checkpoint_id + manifest
+      sha256 cached in `<ckpt>.sha256.json` — checkpoint_1 = 4c9c388f…, 26
+      files, 12.6 GB — serve/solution commits, config, slurm job, host,
+      checkpoint_tasks from task_checkpoint_mapping.json) also rides in HELLO
+      under `observation_params.provenance` (orchestrator merge skips non-param
+      keys; use STR map keys — client msgpack unpacks strict_map_key).
+      checkpoint_1 covers 20/50 2025 task ids (2,3,5,6,10,11,13,14,15,19,23,24,
+      25,28,29,34,42,44,47,48); other tasks get a wrong task embedding.
+      Base-qvel finding (runner E1: base action dims active but ~0 m translation):
+      2025 proprio `base_qvel` = raw holonomic virtual-joint qvel (odom/world
+      frame); v3.9 rotates into robot frame (`holonomic_base_qvel_to_robot_frame`,
+      B1K 26f2c7ef7) — mismatch = rotation by base yaw, and the 61-D vector has
+      NO yaw (indices verified vs upstream eval_utils) so the wrapper CANNOT
+      un-rotate; exact fix needs the harness to also send base yaw (sin/cos), or
+      test zeroing dims [253:256]. Frames agree at qvel≈0 though, so this can't
+      explain zero translation from step 0 — the per-request logs now show the
+      commanded base velocities to split model-side vs execution-side.
       thirdparty/openpi submodule (currently upstream
       main) has wensi-ai/openpi@behavior fetched as remote `behavior` — the challenge
       π0.5-baseline plan (superseded by the solution model, kept as fallback) lives in

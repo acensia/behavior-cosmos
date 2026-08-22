@@ -143,6 +143,34 @@ task — this ordering is our reconstruction of what the 2025 evaluator sent.
 Config `configs/pi_behavior/behavior1k.yaml`: `script: servers/pi_behavior_server.py`,
 args = checkpoint dir, solution dir, task mapping mode, internal port.
 
+### Policy I/O logging + provenance (results-bundle support)
+
+Per-request policy I/O is only observable server-side, so the wrapper logs it
+(`io_log_dir` arg, default `logs/pi_behavior_io/`; `""` disables). One JSONL file
+per server process (`pi-io-<stamp>-job<slurm-id>.jsonl`), flushed per row:
+
+- `server_start` — full provenance dict (below).
+- `episode_start` / `episode_end` — `session_id`, `episode_id`, `eval_id` from the
+  harness EPISODE_START recording info: **`episode_id` == the `eid` in the runner-side
+  recording DB**, so rows join 1:1 against the client's step rows.
+- `predict` — per request: `episode_id`, `step` (0-based per episode), `latency_ms`
+  (inference incl. localhost WS round-trip to the JAX server), `action` (the 23-D
+  R1Pro action as returned, post eval-tricks), `task_description`, resolved 2025
+  `task_id`, `proprio_61` (the 61-D state exactly as received; the 256-D repack is
+  deterministic from it), `image_shapes`. The *pre-trick* 30-step model chunk lives
+  inside their `serve_b1k.py` process and is not visible at this boundary.
+
+Provenance is also sent in the HELLO reply, under
+`observation_params.provenance` (the orchestrator only auto-merges obs-param keys
+that match benchmark `__init__` parameters, so the extra key rides through into the
+client's `server_info` untouched). Fields: `checkpoint_id`, `checkpoint_path`,
+`checkpoint_sha256` (manifest hash: sha256 over per-file sha256 lines, cached in a
+sibling `<dir>.sha256.json`), `checkpoint_tasks` (the 2025 task ids this checkpoint
+was trained on, from the solution's `task_checkpoint_mapping.json` — anything else
+runs with a wrong task embedding), `serve_commit` (+`-dirty` marker),
+`solution_commit`, `policy_config`, `num_steps`, `apply_eval_tricks`,
+`slurm_job_id`, `host`.
+
 Smoke: `srun ... vla-eval test -c configs/pi_behavior/behavior1k.yaml -v --timeout 2700`.
 
 ## 6. Long-lived serving (S5)

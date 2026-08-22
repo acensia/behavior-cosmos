@@ -59,11 +59,14 @@ from __future__ import annotations
 
 import atexit
 import functools
+import hashlib
 import http.client
+import json
 import logging
 import os
 import socket
 import subprocess
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -203,6 +206,88 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
+# ---------------------------------------------------------------------------
+# Provenance + per-request policy I/O logging (results-bundle support)
+# ---------------------------------------------------------------------------
+
+
+def _git_commit(repo: Path) -> str | None:
+    try:
+        head = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "HEAD"],
+            capture_output=True, text=True, timeout=15, check=True,
+        ).stdout.strip()
+        dirty = subprocess.run(
+            ["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=no"],
+            capture_output=True, text=True, timeout=15, check=True,
+        ).stdout.strip()
+        return head + ("-dirty" if dirty else "")
+    except (subprocess.SubprocessError, OSError):
+        return None
+
+
+def _checkpoint_sha256(checkpoint_dir: Path) -> dict[str, Any]:
+    """Manifest sha256 of a checkpoint directory (order-independent identity).
+
+    sha256 over "<file-sha256>  <relpath>" lines, sorted by relpath.  Cached in
+    a sibling ``<dir>.sha256.json`` — weights are immutable, so the ~12 GB walk
+    runs once per staged checkpoint.
+    """
+    cache = checkpoint_dir.parent / (checkpoint_dir.name + ".sha256.json")
+    if cache.exists():
+        return json.loads(cache.read_text())
+    t0 = time.monotonic()
+    files = sorted(p for p in checkpoint_dir.rglob("*") if p.is_file())
+    lines, total = [], 0
+    for p in files:
+        h = hashlib.sha256()
+        with open(p, "rb") as f:
+            for block in iter(lambda: f.read(16 * 1024 * 1024), b""):
+                h.update(block)
+        total += p.stat().st_size
+        lines.append(f"{h.hexdigest()}  {p.relative_to(checkpoint_dir)}")
+    manifest = {
+        "sha256": hashlib.sha256("\n".join(lines).encode()).hexdigest(),
+        "files": len(files),
+        "bytes": total,
+    }
+    cache.write_text(json.dumps(manifest, indent=2))
+    logger.info("Hashed checkpoint %s in %.0fs: %s", checkpoint_dir.name, time.monotonic() - t0, manifest)
+    return manifest
+
+
+def _json_safe(obj: Any, _depth: int = 0) -> Any:
+    if isinstance(obj, np.ndarray):
+        return obj.tolist() if obj.size <= 64 else f"<ndarray {obj.dtype} {obj.shape}>"
+    if isinstance(obj, np.generic):
+        return obj.item()
+    if isinstance(obj, dict):
+        return {str(k): _json_safe(v, _depth + 1) for k, v in obj.items()} if _depth < 4 else "<dict>"
+    if isinstance(obj, (list, tuple)):
+        return [_json_safe(v, _depth + 1) for v in obj] if _depth < 4 else "<list>"
+    if isinstance(obj, (str, int, float, bool)) or obj is None:
+        return obj
+    return repr(obj)[:200]
+
+
+class _IoLog:
+    """Append-only JSONL policy I/O log, one file per server process."""
+
+    def __init__(self, log_dir: Path) -> None:
+        log_dir.mkdir(parents=True, exist_ok=True)
+        job = os.environ.get("SLURM_JOB_ID", str(os.getpid()))
+        self.path = log_dir / f"pi-io-{time.strftime('%Y%m%d-%H%M%S')}-job{job}.jsonl"
+        self._fh = open(self.path, "a", encoding="utf-8")
+        self._lock = threading.Lock()
+        logger.info("Policy I/O log: %s", self.path)
+
+    def write(self, event: str, **fields: Any) -> None:
+        row = {"event": event, "t": round(time.time(), 4), **{k: _json_safe(v) for k, v in fields.items()}}
+        with self._lock:
+            self._fh.write(json.dumps(row, separators=(",", ":")) + "\n")
+            self._fh.flush()
+
+
 class PiBehaviorModelServer(PredictModelServer):
     """π0.5 b1k-solution policy behind the harness interface."""
 
@@ -221,6 +306,8 @@ class PiBehaviorModelServer(PredictModelServer):
         startup_timeout: float = 1800.0,
         request_timeout: float = 300.0,
         warmup: bool = True,
+        io_log_dir: str = "logs/pi_behavior_io",
+        hash_checkpoint: bool = True,
         *,
         chunk_size: int = 1,
         action_ensemble: str = "newest",
@@ -235,6 +322,21 @@ class PiBehaviorModelServer(PredictModelServer):
         self.request_timeout = request_timeout
         self._proc: subprocess.Popen | None = None
         self._ws: websockets.sync.client.ClientConnection | None = None
+        self._io_log = _IoLog(self._resolve(io_log_dir)) if io_log_dir else None
+        self._step_idx = 0
+        self._provenance = self._build_provenance(
+            checkpoint_dir=self._resolve(checkpoint_dir),
+            solution_dir=self._resolve(solution_dir),
+            policy_config=policy_config,
+            task_id=task_id,
+            task_checkpoint_mapping=task_checkpoint_mapping,
+            num_steps=num_steps,
+            apply_eval_tricks=apply_eval_tricks,
+            hash_checkpoint=hash_checkpoint,
+        )
+        logger.info("Provenance: %s", json.dumps(self._provenance, indent=2))
+        if self._io_log:
+            self._io_log.write("server_start", provenance=self._provenance)
 
         if server_host:
             # Externally managed serve_b1k.py (e.g. started by hand for debugging).
@@ -286,6 +388,53 @@ class PiBehaviorModelServer(PredictModelServer):
     def _resolve(path: str) -> Path:
         """Resolve a config path against CWD (the repo root when run per docs)."""
         return Path(path).expanduser().resolve()
+
+    def _build_provenance(
+        self,
+        checkpoint_dir: Path,
+        solution_dir: Path,
+        policy_config: str,
+        task_id: int | None,
+        task_checkpoint_mapping: str,
+        num_steps: int,
+        apply_eval_tricks: bool,
+        hash_checkpoint: bool,
+    ) -> dict[str, Any]:
+        """Checkpoint/code identity for the runner team's results bundle.
+
+        Sent in the HELLO reply (inside ``observation_params`` — the
+        orchestrator only auto-merges keys that match benchmark ``__init__``
+        params, so the extra key rides along into ``server_info`` untouched)
+        and written as the ``server_start`` row of the policy I/O log.
+        """
+        prov: dict[str, Any] = {
+            "model": "IliaLarchenko/behavior-1k-solution (pi0.5, 2025 challenge winner)",
+            "checkpoint_id": checkpoint_dir.name,
+            "checkpoint_path": str(checkpoint_dir),
+            "policy_config": policy_config,
+            "task_id": task_id,
+            "task_checkpoint_mapping": task_checkpoint_mapping or None,
+            "num_steps": num_steps,
+            "apply_eval_tricks": apply_eval_tricks,
+            "serve_script": Path(__file__).name,
+            "serve_commit": _git_commit(Path(__file__).resolve().parent.parent),
+            "solution_commit": _git_commit(solution_dir),
+            "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
+            "host": socket.gethostname(),
+        }
+        if hash_checkpoint and checkpoint_dir.is_dir():
+            prov["checkpoint_sha256"] = _checkpoint_sha256(checkpoint_dir)
+        # Which 2025 task ids this checkpoint was trained for (single-checkpoint
+        # serving answers other tasks with the wrong task embedding).
+        mapping_file = solution_dir / "task_checkpoint_mapping.json"
+        try:
+            mapping = json.loads(mapping_file.read_text())["checkpoints"]
+            ids = sorted(mapping[checkpoint_dir.name]["tasks"])
+            # str keys: the harness unpacks HELLO msgpack with strict_map_key.
+            prov["checkpoint_tasks"] = {str(i): _TASK_2025_IDS[i] for i in ids}
+        except (OSError, KeyError, ValueError):
+            pass
+        return prov
 
     def _shutdown_subprocess(self) -> None:
         if self._proc is None or self._proc.poll() is not None:
@@ -396,15 +545,23 @@ class PiBehaviorModelServer(PredictModelServer):
                 _R1PRO_61D_DIM,
             )
             arr = np.zeros(_R1PRO_61D_DIM, dtype=np.float32)
-        return _repack_proprio(arr)
+        return arr
 
-    def _build_server_obs(self, obs: Observation) -> dict[str, Any]:
+    def _build_server_obs(self, obs: Observation) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Translate a harness observation; also return what the I/O log records."""
         server_obs = self._gather_images(obs.get("images", {}))
-        server_obs[_PROPRIO_KEY] = self._gather_proprio(obs)
+        proprio_61 = self._gather_proprio(obs)
+        server_obs[_PROPRIO_KEY] = _repack_proprio(proprio_61)
         task_id = self._resolve_task_id(obs.get("task_description", ""))
         if task_id is not None:
             server_obs["task_id"] = np.array([task_id], dtype=np.int64)
-        return server_obs
+        log_info = {
+            "task_description": obs.get("task_description", ""),
+            "task_id": task_id,
+            "proprio_61": proprio_61,
+            "image_shapes": {k: list(np.asarray(v).shape) for k, v in obs.get("images", {}).items()},
+        }
+        return server_obs, log_info
 
     def _warmup(self) -> None:
         # First inference JIT-compiles the JAX policy — do it now, not on the
@@ -425,7 +582,10 @@ class PiBehaviorModelServer(PredictModelServer):
     # ------------------------------------------------------------------
 
     def get_observation_params(self) -> dict[str, Any]:
-        return {"send_proprio": True}
+        # ``provenance`` is not a benchmark param — the orchestrator's merge
+        # skips it, but it reaches the client in HELLO ``observation_params``
+        # for the results bundle.
+        return {"send_proprio": True, "provenance": self._provenance}
 
     def get_action_spec(self) -> dict[str, DimSpec]:
         return {"joints": DimSpec("joints", 23, "joint_positions_r1pro")}
@@ -436,14 +596,46 @@ class PiBehaviorModelServer(PredictModelServer):
     async def on_episode_start(self, config: dict[str, Any], ctx: SessionContext) -> None:
         await super().on_episode_start(config, ctx)
         self._send_reset()
+        self._step_idx = 0
+        if self._io_log:
+            self._io_log.write(
+                "episode_start",
+                session_id=ctx.session_id,
+                episode_id=ctx.episode_id,
+                eval_id=ctx.eval_id,
+                config=config,
+            )
+
+    async def on_episode_end(self, result: dict[str, Any], ctx: SessionContext) -> None:
+        await super().on_episode_end(result, ctx)
+        if self._io_log:
+            self._io_log.write(
+                "episode_end",
+                episode_id=ctx.episode_id,
+                steps=self._step_idx,
+                result=result,
+            )
 
     def predict(self, obs: Observation, ctx: SessionContext) -> Action:
         images = obs.get("images", {})
         if not images:
             raise ValueError("No images in observation")
-        action = self._infer(self._build_server_obs(obs))
+        server_obs, log_info = self._build_server_obs(obs)
+        t0 = time.perf_counter()
+        action = self._infer(server_obs)
+        latency_ms = (time.perf_counter() - t0) * 1000.0
         if action.size != 23:
             raise RuntimeError(f"Expected a 23-D R1Pro action, got shape {action.shape}")
+        if self._io_log:
+            self._io_log.write(
+                "predict",
+                episode_id=ctx.episode_id,
+                step=self._step_idx,
+                latency_ms=round(latency_ms, 2),
+                action=action,
+                **log_info,
+            )
+        self._step_idx += 1
         return {"actions": action.reshape(1, 23)}
 
 
