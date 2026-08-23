@@ -309,6 +309,22 @@ srun -p h100 --gres=gpu:1 --cpus-per-task=8 --mem=128G --time=01:00:00 \
       main) has wensi-ai/openpi@behavior fetched as remote `behavior` — the challenge
       π0.5-baseline plan (superseded by the solution model, kept as fallback) lives in
       conversation history 2026-08-21.
+- [x] **base_qvel frame mismatch CONFIRMED & wrapper fix ready** (2026-08-23,
+      `docs/pi-behavior/issues/base-qvel-frame-mismatch.md`): 2025 tree exposes
+      base_qvel as raw virtual-joint qvel (odom frame, `locomotion_robot.py:47`)
+      while actions are robot-frame (holonomic controller, byte-identical in both
+      versions); v3.9 rotates obs into robot frame (`robot.py
+      _get_base_qvel_for_proprioception`) and upstream even ships
+      `update_lerobot_base_qvel.py` to repair pre-fix datasets. Live-log proof
+      (job 174759): cmd↔qvel vx corr stays ~0.75 regardless of accumulated yaw ⇒
+      harness sends robot frame; exposure large (yaw to ±5.4 rad, most base motion
+      at |yaw|>30°). Wrapper now accepts **63-D state = 61-D + [sin(yaw),
+      cos(yaw)]** → `_unrotate_base_qvel` restores the 2025 odom convention
+      (round-trip-tested vs the v3.9 formula); plain 61-D = passthrough;
+      `zero_base_qvel: true` = A/B channel-off; per-request `base_qvel_frame` +
+      `base_yaw_sincos` logged, `zero_base_qvel` in provenance. **Runner team must
+      append the yaw sin/cos to `states`** (v3.9 proprio dict already has
+      `base_qpos_sin/cos` — take the rz entries).
 - [ ] Scale up: more tasks via `stage_behavior1k_task.py --task N` (~2 GB each), swap
       BEHAVIOR1K_ROOT to a merged root or multiple dataset entries.
 - [ ] **User runs the DROID smoke** (`scripts/smoke_droid_edge.sh`) if wanted

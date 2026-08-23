@@ -124,6 +124,11 @@ _PROPRIO_KEY = "robot_r1::proprio"
 # six groups the solution's extract_state_from_proprio reads.  Everything else
 # stays zero (unused by the model).
 _R1PRO_61D_DIM = 61
+# Extended contract for the base-frame fix (docs/pi-behavior/issues/
+# base-qvel-frame-mismatch.md): 61-D + [sin(base_yaw), cos(base_yaw)] appended.
+# The yaw lets us rotate the v3.9 robot-frame base_qvel back to the 2025
+# odom/world convention the model was trained on.
+_R1PRO_61D_YAW_DIM = 63
 _R1PRO_2025_DIM = 256
 _PROPRIO_REPACK = (
     # (name, 61-D source slice, 2025 target slice)
@@ -197,6 +202,26 @@ def _repack_proprio(state_61d: np.ndarray) -> np.ndarray:
     out = np.zeros(_R1PRO_2025_DIM, dtype=np.float32)
     for _, src, dst in _PROPRIO_REPACK:
         out[dst] = state_61d[src]
+    return out
+
+
+def _unrotate_base_qvel(state_61d: np.ndarray, yaw_sincos: np.ndarray) -> np.ndarray:
+    """Rotate the v3.9 robot-frame base_qvel[0:3] back to the 2025 odom frame.
+
+    v3.9 applies robot = R(-yaw) @ odom (``holonomic_base_qvel_to_robot_frame``);
+    this is the inverse.  ``yaw_sincos`` = [sin(yaw), cos(yaw)] of the base
+    world yaw (the holonomic rz virtual joint), renormalized defensively.
+    """
+    s, c = float(yaw_sincos[0]), float(yaw_sincos[1])
+    norm = (s * s + c * c) ** 0.5
+    if norm < 1e-6:
+        logger.warning("Degenerate base yaw sin/cos %s; leaving base_qvel as-is", yaw_sincos)
+        return state_61d
+    s, c = s / norm, c / norm
+    out = state_61d.copy()
+    vx, vy = float(state_61d[0]), float(state_61d[1])
+    out[0] = c * vx - s * vy
+    out[1] = s * vx + c * vy
     return out
 
 
@@ -308,6 +333,7 @@ class PiBehaviorModelServer(PredictModelServer):
         warmup: bool = True,
         io_log_dir: str = "logs/pi_behavior_io",
         hash_checkpoint: bool = True,
+        zero_base_qvel: bool = False,
         *,
         chunk_size: int = 1,
         action_ensemble: str = "newest",
@@ -320,10 +346,12 @@ class PiBehaviorModelServer(PredictModelServer):
             raise ValueError("pi_behavior serving is per-step: keep chunk_size=1.")
         self.task_id = task_id
         self.request_timeout = request_timeout
+        self.zero_base_qvel = zero_base_qvel
         self._proc: subprocess.Popen | None = None
         self._ws: websockets.sync.client.ClientConnection | None = None
         self._io_log = _IoLog(self._resolve(io_log_dir)) if io_log_dir else None
         self._step_idx = 0
+        self._base_frame_logged: str | None = None
         self._provenance = self._build_provenance(
             checkpoint_dir=self._resolve(checkpoint_dir),
             solution_dir=self._resolve(solution_dir),
@@ -416,6 +444,9 @@ class PiBehaviorModelServer(PredictModelServer):
             "task_checkpoint_mapping": task_checkpoint_mapping or None,
             "num_steps": num_steps,
             "apply_eval_tricks": apply_eval_tricks,
+            # Base-frame handling (docs/pi-behavior/issues/base-qvel-frame-mismatch.md):
+            # per-request frame actually used is in each predict log row.
+            "zero_base_qvel": self.zero_base_qvel,
             "serve_script": Path(__file__).name,
             "serve_commit": _git_commit(Path(__file__).resolve().parent.parent),
             "solution_commit": _git_commit(solution_dir),
@@ -533,25 +564,53 @@ class PiBehaviorModelServer(PredictModelServer):
             out[_CAMERA_OBS_KEYS[cam]] = np.ascontiguousarray(arr[..., :3])
         return out
 
-    def _gather_proprio(self, obs: Observation) -> np.ndarray:
+    def _gather_proprio(self, obs: Observation) -> tuple[np.ndarray, np.ndarray | None]:
+        """Return (61-D state, [sin(yaw), cos(yaw)] or None if the client didn't send yaw)."""
         state = obs.get("states", obs.get("state"))
         arr = None if state is None else np.asarray(state, dtype=np.float32).flatten()
+        if arr is not None and arr.size == _R1PRO_61D_YAW_DIM:
+            return arr[:_R1PRO_61D_DIM], arr[_R1PRO_61D_DIM:]
         if arr is None or arr.size != _R1PRO_61D_DIM:
             # `vla-eval test`'s stub obs sends an 8-D "state"; real benchmarks
-            # with send_proprio send the 61-D R1Pro vector.
+            # with send_proprio send the 61-D R1Pro vector (63-D with base yaw).
             logger.warning(
                 "Proprio missing or wrong size (%s); substituting zeros(%d)",
                 "absent" if arr is None else arr.size,
                 _R1PRO_61D_DIM,
             )
             arr = np.zeros(_R1PRO_61D_DIM, dtype=np.float32)
-        return arr
+        return arr, None
+
+    def _model_frame_state(
+        self, proprio_61: np.ndarray, yaw_sincos: np.ndarray | None
+    ) -> tuple[np.ndarray, str]:
+        """Apply the base_qvel frame policy; returns (state for the model, frame tag).
+
+        The 2025 model was trained on odom-frame base_qvel; v3.9+ harnesses send
+        robot-frame.  With yaw available we can restore the training convention
+        (docs/pi-behavior/issues/base-qvel-frame-mismatch.md).
+        """
+        if self.zero_base_qvel:
+            out = proprio_61.copy()
+            out[0:3] = 0.0
+            frame = "zeroed"
+        elif yaw_sincos is not None:
+            out = _unrotate_base_qvel(proprio_61, yaw_sincos)
+            frame = "odom_unrotated"
+        else:
+            out = proprio_61
+            frame = "robot_as_received"
+        if self._base_frame_logged != frame:
+            self._base_frame_logged = frame
+            logger.info("base_qvel frame policy active: %s", frame)
+        return out, frame
 
     def _build_server_obs(self, obs: Observation) -> tuple[dict[str, Any], dict[str, Any]]:
         """Translate a harness observation; also return what the I/O log records."""
         server_obs = self._gather_images(obs.get("images", {}))
-        proprio_61 = self._gather_proprio(obs)
-        server_obs[_PROPRIO_KEY] = _repack_proprio(proprio_61)
+        proprio_61, yaw_sincos = self._gather_proprio(obs)
+        model_61, base_frame = self._model_frame_state(proprio_61, yaw_sincos)
+        server_obs[_PROPRIO_KEY] = _repack_proprio(model_61)
         task_id = self._resolve_task_id(obs.get("task_description", ""))
         if task_id is not None:
             server_obs["task_id"] = np.array([task_id], dtype=np.int64)
@@ -559,6 +618,8 @@ class PiBehaviorModelServer(PredictModelServer):
             "task_description": obs.get("task_description", ""),
             "task_id": task_id,
             "proprio_61": proprio_61,
+            "base_yaw_sincos": yaw_sincos,
+            "base_qvel_frame": base_frame,
             "image_shapes": {k: list(np.asarray(v).shape) for k, v in obs.get("images", {}).items()},
         }
         return server_obs, log_info

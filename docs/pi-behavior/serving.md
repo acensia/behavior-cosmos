@@ -103,7 +103,7 @@ Per-request mapping (harness → their server):
 | `images["head"]` | `robot_r1::robot_r1:zed_link:Camera:0::rgb` |
 | `images["left_wrist"]` | `robot_r1::robot_r1:left_realsense_link:Camera:0::rgb` |
 | `images["right_wrist"]` | `robot_r1::robot_r1:right_realsense_link:Camera:0::rgb` |
-| `states` (61-D, v3.9+ layout) | `robot_r1::proprio` (repacked, below) |
+| `states` (61-D v3.9+ layout; 63-D = +`[sin(yaw), cos(yaw)]`, see below) | `robot_r1::proprio` (repacked, below) |
 | `task_description` → 2025 task id | `task_id` = `np.array([id])` (multi-task mode only) |
 
 Raw-resolution images are fine (their wrapper does `resize_with_pad` to 224²).
@@ -121,9 +121,15 @@ Raw-resolution images are fine (their wrapper does `resize_with_pad` to 224²).
 | `gripper_right_qpos` | `[49:51]` | `[232:234]` |
 | `trunk_qpos` | `[53:57]` | `[236:240]` |
 
-⚠ `base_qvel` frame: v3.9 fixed the R1Pro base-qvel frame (BEHAVIOR-1K `26f2c7ef7`,
-`holonomic_base_qvel_to_robot_frame`). The 2025 model saw the old convention — if base
-motion looks mirrored/rotated in early episodes, this repack entry is the first suspect.
+⚠ `base_qvel` frame — CONFIRMED mismatch, see
+[issues/base-qvel-frame-mismatch.md](issues/base-qvel-frame-mismatch.md): v3.9 sends
+robot-frame base_qvel (BEHAVIOR-1K `26f2c7ef7`), the 2025 model trained on odom-frame.
+**Fix contract**: send `states` as **63-D** = the 61-D vector + `[sin(base_yaw),
+cos(base_yaw)]` appended (the holonomic rz virtual joint's world yaw; v3.9's
+`base_qpos_sin`/`base_qpos_cos` rz entries). The wrapper then restores the 2025
+odom convention before the repack (`_unrotate_base_qvel`); a plain 61-D state keeps
+today's robot-frame passthrough. Config arg `zero_base_qvel: true` zeroes the channel
+instead (A/B sensitivity test). The frame policy used per request is in the I/O log.
 
 Wrapper behavior:
 - `chunk_size: 1`; action spec `joints / 23 / joint_positions_r1pro` (identical to
@@ -157,7 +163,10 @@ per server process (`pi-io-<stamp>-job<slurm-id>.jsonl`), flushed per row:
   (inference incl. localhost WS round-trip to the JAX server), `action` (the 23-D
   R1Pro action as returned, post eval-tricks), `task_description`, resolved 2025
   `task_id`, `proprio_61` (the 61-D state exactly as received; the 256-D repack is
-  deterministic from it), `image_shapes`. The *pre-trick* 30-step model chunk lives
+  deterministic from it), `base_yaw_sincos` (the appended `[sin, cos]` when the
+  63-D contract is used, else `null`), `base_qvel_frame` (`odom_unrotated` /
+  `robot_as_received` / `zeroed` — the frame policy actually applied),
+  `image_shapes`. The *pre-trick* 30-step model chunk lives
   inside their `serve_b1k.py` process and is not visible at this boundary.
 
 Provenance is also sent in the HELLO reply, under
