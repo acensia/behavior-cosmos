@@ -343,12 +343,15 @@ srun -p h100 --gres=gpu:1 --cpus-per-task=8 --mem=128G --time=01:00:00 \
       minutes → request_timeout 900; shard by checkpoint group for wall-clock).
       Wrapper: HELLO provenance gains `serving_mode` + per-checkpoint roster
       (path/sha256/tasks) in mapping mode; predict I/O rows now log
-      `checkpoint_id` (per-request attribution). Server job 176247 left up
-      untouched per runner request (their 63-D yaw A/B on turning_on_radio is
-      valid under the pin); switch to b50 config = scancel 176247 + `sbatch
-      --reservation=multi-node -w DGX-H100-8
-      --export=ALL,PORT=8001,CONFIG=configs/pi_behavior/behavior1k_b50.yaml
-      scripts/serve_pi_behavior.sbatch` AFTER their A/B finishes.
+      `checkpoint_id` (per-request attribution). **SERVING as job 176277**
+      (2026-08-23 09:57, B50 multi-checkpoint config, same endpoint
+      ws://DGX-H100-8:8001 = ws://10.50.0.171:8001, reservation multi-node,
+      3-day limit → ~2026-08-26; provenance-verified serve_commit eaab30b,
+      serving_mode multi-checkpoint, 4-checkpoint sha256 roster, no task pin).
+      Job 176247 was cancelled before swap after confirming the runner team
+      had sent it ZERO requests (their yaw A/B hadn't started) — user directed
+      the swap so B50 testing can begin; the 63-D yaw contract works on the
+      new server too (per-task now, not just turning_on_radio).
 - [ ] Scale up: more tasks via `stage_behavior1k_task.py --task N` (~2 GB each), swap
       BEHAVIOR1K_ROOT to a merged root or multiple dataset entries.
 - [ ] **User runs the DROID smoke** (`scripts/smoke_droid_edge.sh`) if wanted
