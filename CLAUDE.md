@@ -324,7 +324,11 @@ srun -p h100 --gres=gpu:1 --cpus-per-task=8 --mem=128G --time=01:00:00 \
       `zero_base_qvel: true` = A/B channel-off; per-request `base_qvel_frame` +
       `base_yaw_sincos` logged, `zero_base_qvel` in provenance. **Runner team must
       append the yaw sin/cos to `states`** (v3.9 proprio dict already has
-      `base_qpos_sin/cos` — take the rz entries).
+      `base_qpos_sin/cos` — take the rz entries). Serving restarted with this code
+      as job 176247 (2026-08-23, same endpoint ws://DGX-H100-8:8001 =
+      ws://10.50.0.171:8001, reservation multi-node, 3-day limit → ~2026-08-26;
+      provenance-verified serve_commit d7e104c; old job 174759 cancelled at an
+      idle episode boundary, its I/O log retained).
 - [ ] Scale up: more tasks via `stage_behavior1k_task.py --task N` (~2 GB each), swap
       BEHAVIOR1K_ROOT to a merged root or multiple dataset entries.
 - [ ] **User runs the DROID smoke** (`scripts/smoke_droid_edge.sh`) if wanted
