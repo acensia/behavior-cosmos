@@ -352,6 +352,10 @@ class PiBehaviorModelServer(PredictModelServer):
         self._io_log = _IoLog(self._resolve(io_log_dir)) if io_log_dir else None
         self._step_idx = 0
         self._base_frame_logged: str | None = None
+        self._checkpoint_id = self._resolve(checkpoint_dir).name
+        # task_id -> checkpoint name, for per-request attribution in the I/O
+        # log (mirrors the switcher inside their server; empty in single mode).
+        self._task_to_ckpt: dict[int, str] = {}
         self._provenance = self._build_provenance(
             checkpoint_dir=self._resolve(checkpoint_dir),
             solution_dir=self._resolve(solution_dir),
@@ -455,16 +459,37 @@ class PiBehaviorModelServer(PredictModelServer):
         }
         if hash_checkpoint and checkpoint_dir.is_dir():
             prov["checkpoint_sha256"] = _checkpoint_sha256(checkpoint_dir)
-        # Which 2025 task ids this checkpoint was trained for (single-checkpoint
-        # serving answers other tasks with the wrong task embedding).
-        mapping_file = solution_dir / "task_checkpoint_mapping.json"
-        try:
-            mapping = json.loads(mapping_file.read_text())["checkpoints"]
-            ids = sorted(mapping[checkpoint_dir.name]["tasks"])
-            # str keys: the harness unpacks HELLO msgpack with strict_map_key.
-            prov["checkpoint_tasks"] = {str(i): _TASK_2025_IDS[i] for i in ids}
-        except (OSError, KeyError, ValueError):
-            pass
+        if task_checkpoint_mapping:
+            # Multi-checkpoint mode: their CheckpointSwitcher serves every task
+            # from its own checkpoint; record the full roster (id + hash +
+            # covered tasks per checkpoint) so any episode can be attributed.
+            prov["serving_mode"] = "multi-checkpoint"
+            mapping = json.loads(Path(self._resolve(task_checkpoint_mapping)).read_text())["checkpoints"]
+            roster: dict[str, Any] = {}
+            for name, info in mapping.items():
+                ckpt_dir = Path(info["path"]).expanduser()
+                entry: dict[str, Any] = {
+                    "path": str(ckpt_dir),
+                    # str keys: the harness unpacks HELLO msgpack with strict_map_key.
+                    "tasks": {str(i): _TASK_2025_IDS[i] for i in sorted(info["tasks"])},
+                }
+                if hash_checkpoint and ckpt_dir.is_dir():
+                    entry["sha256"] = _checkpoint_sha256(ckpt_dir)
+                roster[name] = entry
+                for i in info["tasks"]:
+                    self._task_to_ckpt[int(i)] = name
+            prov["checkpoints"] = roster
+        else:
+            prov["serving_mode"] = "single-checkpoint"
+            # Which 2025 task ids this checkpoint was trained for (single-checkpoint
+            # serving answers other tasks with the wrong task embedding).
+            mapping_file = solution_dir / "task_checkpoint_mapping.json"
+            try:
+                mapping = json.loads(mapping_file.read_text())["checkpoints"]
+                ids = sorted(mapping[checkpoint_dir.name]["tasks"])
+                prov["checkpoint_tasks"] = {str(i): _TASK_2025_IDS[i] for i in ids}
+            except (OSError, KeyError, ValueError):
+                pass
         return prov
 
     def _shutdown_subprocess(self) -> None:
@@ -617,6 +642,9 @@ class PiBehaviorModelServer(PredictModelServer):
         log_info = {
             "task_description": obs.get("task_description", ""),
             "task_id": task_id,
+            "checkpoint_id": (
+                self._task_to_ckpt.get(task_id, "UNMAPPED") if self._task_to_ckpt else self._checkpoint_id
+            ),
             "proprio_61": proprio_61,
             "base_yaw_sincos": yaw_sincos,
             "base_qvel_frame": base_frame,

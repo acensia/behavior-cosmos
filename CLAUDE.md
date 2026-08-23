@@ -329,6 +329,26 @@ srun -p h100 --gres=gpu:1 --cpus-per-task=8 --mem=128G --time=01:00:00 \
       ws://10.50.0.171:8001, reservation multi-node, 3-day limit → ~2026-08-26;
       provenance-verified serve_commit d7e104c; old job 174759 cancelled at an
       idle episode boundary, its I/O log retained).
+- [x] **task_id routing fixed + full-B50 multi-checkpoint prepared** (2026-08-23,
+      runner-team blocker): the 174759 B50 sweep ran with config `task_id: 10`
+      pinned — `_resolve_task_id` returns the pin for EVERY request, so all 50
+      tasks were conditioned as turning_on_radio (results attribute to the pin,
+      not the model; also explains 44/44 episodes truncating at 3000 steps).
+      `behavior1k.yaml` now sets `task_id: null` (per-request derivation from
+      task_description was already implemented and covers all 50 names). Full
+      coverage: checkpoints 2-4 staged (12 GB each, HF behavior_submission),
+      `configs/pi_behavior/task_checkpoint_mapping.json` (local paths, 50/50
+      tasks, sets byte-equal to the solution's) + `behavior1k_b50.yaml`
+      (CheckpointSwitcher mode; one ckpt in memory, swap on task change takes
+      minutes → request_timeout 900; shard by checkpoint group for wall-clock).
+      Wrapper: HELLO provenance gains `serving_mode` + per-checkpoint roster
+      (path/sha256/tasks) in mapping mode; predict I/O rows now log
+      `checkpoint_id` (per-request attribution). Server job 176247 left up
+      untouched per runner request (their 63-D yaw A/B on turning_on_radio is
+      valid under the pin); switch to b50 config = scancel 176247 + `sbatch
+      --reservation=multi-node -w DGX-H100-8
+      --export=ALL,PORT=8001,CONFIG=configs/pi_behavior/behavior1k_b50.yaml
+      scripts/serve_pi_behavior.sbatch` AFTER their A/B finishes.
 - [ ] Scale up: more tasks via `stage_behavior1k_task.py --task N` (~2 GB each), swap
       BEHAVIOR1K_ROOT to a merged root or multiple dataset entries.
 - [ ] **User runs the DROID smoke** (`scripts/smoke_droid_edge.sh`) if wanted

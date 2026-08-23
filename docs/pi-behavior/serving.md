@@ -146,6 +146,23 @@ Task-name → 2025 task-id map: copy the ordered 50-task list from the solution'
 `make_microwave_popcorn`=40). Sanity-check at E1 that the served behavior matches the
 task — this ordering is our reconstruction of what the 2025 evaluator sent.
 
+⚠ **task_id routing**: a non-null `task_id` config arg OVERRIDES the per-request
+derivation for EVERY request — it is a single-task debug pin, not a default. The
+2026-08-22 B50 sweep (job 174759) ran with `task_id: 10` pinned, conditioning all
+50 tasks as turning_on_radio; those results attribute to the pin, not the model.
+Multi-task configs must set `task_id: null`. Per-request attribution is auditable
+in the I/O log (`task_id` + `checkpoint_id` per predict row).
+
+**Multi-checkpoint (full B50)**: `configs/pi_behavior/behavior1k_b50.yaml` sets
+`task_checkpoint_mapping:` to `configs/pi_behavior/task_checkpoint_mapping.json`
+(local-path copy of the solution's mapping — 4 checkpoints covering all 50 tasks:
+checkpoint_1×20, checkpoint_2×16, checkpoint_3×13, checkpoint_4×1 =
+make_microwave_popcorn). Their `CheckpointSwitcher` keeps ONE checkpoint in memory
+and swaps on task change (12 GB load + JAX recompile, minutes — `request_timeout:
+900`; shard task order by checkpoint group if wall-clock matters). HELLO provenance
+gains `serving_mode: multi-checkpoint` + a `checkpoints` roster (path, sha256,
+covered tasks per checkpoint).
+
 Config `configs/pi_behavior/behavior1k.yaml`: `script: servers/pi_behavior_server.py`,
 args = checkpoint dir, solution dir, task mapping mode, internal port.
 

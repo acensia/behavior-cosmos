@@ -1,0 +1,27 @@
+# π0.5 b1k-solution — full-B50 serving (all 4 checkpoints, per-request routing).
+#
+# Same two-process design as behavior1k.yaml, plus the solution's
+# CheckpointSwitcher: task_checkpoint_mapping (local-path copy of their
+# task_checkpoint_mapping.json, all 50 tasks covered) makes their server load
+# the right checkpoint for each task_id the wrapper derives from
+# task_description.  Only ONE checkpoint is in memory at a time — the first
+# request after a task changes checkpoint groups pays a full 12 GB
+# load + JAX re-compile (minutes, request_timeout below covers it).  Shard
+# task order by checkpoint group if sweep wall-clock matters.
+#
+# checkpoint_dir only seeds the initial policy (and warmup, task 10 →
+# checkpoint_1); the switcher takes over from the first real request.
+# Benchmark side MUST set send_proprio: true (docs/pi-behavior/simulation.md).
+# Run from the behavior-cosmos repo root.
+script: "servers/pi_behavior_server.py"
+args:
+  checkpoint_dir: checkpoints/pi-behavior/checkpoint_1
+  solution_dir: thirdparty/behavior-1k-solution
+  policy_config: pi_behavior_b1k_fast
+  task_id: null               # per-request routing from task_description
+  task_checkpoint_mapping: configs/pi_behavior/task_checkpoint_mapping.json
+  num_steps: 20
+  apply_eval_tricks: true
+  xla_mem_fraction: 0.5
+  request_timeout: 900        # checkpoint switch on task change takes minutes
+  chunk_size: 1
