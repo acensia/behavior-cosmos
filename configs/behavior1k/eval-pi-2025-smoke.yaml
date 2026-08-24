@@ -1,0 +1,50 @@
+# 2025-stack smoke: first boot of the legacy Isaac 4.5 / OmniGibson 3.7.2 image on a
+# NEW device (R580 driver required — 595.x segfaults Isaac 4.5). One short
+# turning_on_radio episode to verify: image boots, 2025 assets resolve, the <=3.7
+# harness code path works, and the server receives the NATIVE 256-D proprio
+# (send_base_yaw stays false — 2025 base_qvel is already odom-frame, the training
+# convention; the pi server must passthrough 256-D states, see
+# docs/pi-behavior/eval-2025-stack.md).
+#
+#   RUN_STAMP=$(date +%Y%m%d-%H%M%S) uv run vla-eval run -c ../configs/behavior1k/eval-pi-2025-smoke.yaml \
+#       --accept-license behavior-dataset-tos --gpus 0 --dev --yes
+
+server:
+  url: "ws://10.50.0.171:8001"   # pi server; override with --server-url if tunneled
+
+docker:
+  # Legacy build, retagged after docker/build.sh (see eval-2025-stack.md step 2).
+  image: ghcr.io/allenai/vla-evaluation-harness/behavior1k:isaac45-2025
+  env:
+    - "NVIDIA_DRIVER_CAPABILITIES=all"
+    - "OMNIGIBSON_HEADLESS=1"
+    - "OMNI_KIT_ACCEPT_EULA=YES"
+    # Vulkan ICD pin: needed on hosts where a second (e.g. Intel) ICD is visible;
+    # harmless otherwise. Drop if the path does not exist in the new image.
+    - "VK_ICD_FILENAMES=/etc/vulkan/icd.d/nvidia_icd.json"
+    - "VLA_EVAL_WATCHDOG_TIMEOUT_S=2700"
+  volumes:
+    # Point VLA_EVAL_ASSETS_CACHE at the 2025 cache dir (assets 3.7.2rc1 +
+    # 2025-challenge-task-instances) — NOT the 2026 cache.
+    - "${oc.env:VLA_EVAL_ASSETS_CACHE,${oc.env:VLA_EVAL_HOME,${oc.env:XDG_CACHE_HOME,${oc.env:HOME}/.cache}/vla-eval}/assets}/behavior1k:/app/BEHAVIOR-1K/datasets"
+
+output_dir: "./results/behavior1k-pi-2025/${oc.env:RUN_STAMP,unstamped}"
+
+benchmarks:
+  - benchmark: "vla_eval.benchmarks.behavior1k.benchmark:Behavior1KBenchmark"
+    subname: smoke_2025
+    episodes_per_task: 1
+    recording:
+      record_step: true
+      record_video: true
+      video_fps: 10
+    params:
+      tasks:
+        - turning_on_radio
+      partial_scene_load: true
+      send_proprio: true
+      send_base_yaw: false
+      max_steps: 300
+      # <=3.7: single instance directory; task_instance_mode is ignored there.
+      task_instance_id: 0
+    action_dim: 23

@@ -1,0 +1,45 @@
+# 2025-stack per-task B50 config — for scripts/run_pi_b1k_tasks.sh (CONFIG env) on the
+# legacy Isaac 4.5 / OmniGibson 3.7.2 image. The setting the pi solution scored 26% in:
+# 2025 assets + instances, native 256-D proprio (passthrough server-side), odom-frame
+# base_qvel by construction (send_base_yaw: false). See docs/pi-behavior/eval-2025-stack.md.
+#
+#   CONFIG=<this file> RUN_STAMP=<stamp> SERVER=<host:port> \
+#     scripts/run_pi_b1k_tasks.sh <task> [...]
+
+server:
+  url: "ws://10.50.0.171:8001"
+
+docker:
+  image: ghcr.io/allenai/vla-evaluation-harness/behavior1k:isaac45-2025
+  env:
+    - "NVIDIA_DRIVER_CAPABILITIES=all"
+    - "OMNIGIBSON_HEADLESS=1"
+    - "OMNI_KIT_ACCEPT_EULA=YES"
+    - "VK_ICD_FILENAMES=/etc/vulkan/icd.d/nvidia_icd.json"
+    # Backstop for scene-load hangs; normal runs are ended by the driver's teardown-kill.
+    - "VLA_EVAL_WATCHDOG_TIMEOUT_S=2700"
+  volumes:
+    - "${oc.env:VLA_EVAL_ASSETS_CACHE,${oc.env:VLA_EVAL_HOME,${oc.env:XDG_CACHE_HOME,${oc.env:HOME}/.cache}/vla-eval}/assets}/behavior1k:/app/BEHAVIOR-1K/datasets"
+
+output_dir: "./results/behavior1k-pi-b50-2025/${oc.env:RUN_STAMP,unstamped}"
+
+benchmarks:
+  - benchmark: "vla_eval.benchmarks.behavior1k.benchmark:Behavior1KBenchmark"
+    subname: "${oc.env:B1K_TASK}"
+    episodes_per_task: 1
+    recording:
+      record_step: true
+      record_video: true
+      video_fps: 10
+    params:
+      tasks:
+        - "${oc.env:B1K_TASK}"
+      partial_scene_load: true
+      send_proprio: true
+      send_base_yaw: false
+      # Kept at the 2026-run budget for cross-condition comparability. NOTE: confirm the
+      # official 2025 challenge horizon with the serving team before claiming protocol
+      # parity — bump if the 2025 protocol allowed more steps.
+      max_steps: 3000
+      task_instance_id: 0
+    action_dim: 23
