@@ -17,12 +17,14 @@
 #             hang backstop — hangs never reach "Wrote aggregate:")
 #   RUN_STAMP shared output stamp (default: current date-time)
 #   SERVER    host:port for the health gate (default 10.50.0.171:8001)
+#   IMAGE     image tag used for leftover-container reaping (default behavior1k:latest;
+#             set to ...:isaac45-2025 for the legacy Isaac 4.5 / OG 3.7.2 stack)
 #   LOGDIR    per-task log directory (default ./results/pi-b1k-task-logs/$RUN_STAMP)
 set -u
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 HARNESS="$REPO/vla-evaluation-harness"
-IMAGE=ghcr.io/allenai/vla-evaluation-harness/behavior1k:latest
+IMAGE=${IMAGE:-ghcr.io/allenai/vla-evaluation-harness/behavior1k:latest}
 CONFIG=${CONFIG:-"$REPO/configs/behavior1k/eval-pi-b50-onetask.yaml"}
 SERVER=${SERVER:-10.50.0.171:8001}
 export RUN_STAMP=${RUN_STAMP:-$(date +%Y%m%d-%H%M%S)}
@@ -30,6 +32,13 @@ LOGDIR=${LOGDIR:-"$HARNESS/results/pi-b1k-task-logs/$RUN_STAMP"}
 mkdir -p "$LOGDIR"
 
 [ $# -ge 1 ] || { echo "usage: $0 TASK [TASK ...]" >&2; exit 2; }
+
+# Single-instance lock. Two sweeps against the same multi-checkpoint server thrash the
+# ~12.6 GB checkpoint swap and time each other out; a botched launch once left an
+# orphan sweep running alongside the intended one. LOCKFILE=... to opt out per-server.
+LOCKFILE=${LOCKFILE:-/tmp/run_pi_b1k_tasks.$(echo "$SERVER" | tr ':/' '__').lock}
+exec 9>"$LOCKFILE"
+flock -n 9 || { echo "another sweep holds $LOCKFILE (server $SERVER) — refusing to start" >&2; exit 3; }
 
 reap_containers() {
   for c in $(docker ps -q --filter ancestor="$IMAGE"); do

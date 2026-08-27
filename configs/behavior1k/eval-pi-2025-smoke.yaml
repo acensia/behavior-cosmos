@@ -10,7 +10,13 @@
 #       --accept-license behavior-dataset-tos --gpus 0 --dev --yes
 
 server:
-  url: "ws://10.50.0.171:8001"   # pi server; override with --server-url if tunneled
+  url: "ws://10.50.0.159:8001"   # pi server; override with --server-url if tunneled
+  # Multi-checkpoint server: a task whose checkpoint differs from the resident one
+  # triggers a ~12.6 GB swap on the first act() of the task. The 30 s default would
+  # time out there. Also: never run a second client on a DIFFERENT checkpoint against
+  # the same server concurrently (e.g. the 61-D v3.9 eval) — the swap thrash times out
+  # both. Time-share, or ask the serving team for a dedicated port.
+  timeout: 300
 
 docker:
   # Legacy build, retagged after docker/build.sh (see eval-2025-stack.md step 2).
@@ -19,11 +25,20 @@ docker:
     - "NVIDIA_DRIVER_CAPABILITIES=all"
     - "OMNIGIBSON_HEADLESS=1"
     - "OMNI_KIT_ACCEPT_EULA=YES"
-    # Vulkan ICD pin: needed on hosts where a second (e.g. Intel) ICD is visible;
-    # harmless otherwise. Drop if the path does not exist in the new image.
-    - "VK_ICD_FILENAMES=/etc/vulkan/icd.d/nvidia_icd.json"
+    # Vulkan ICD pin. The legacy 4.5 image keeps the NVIDIA ICD in
+    # /usr/share/vulkan/icd.d (NOT /etc/vulkan/icd.d, which is empty here) and does
+    # ship intel/radeon/lvp ICDs, so the pin is required, not optional. Pointing it
+    # at a nonexistent file loads NO driver -> "GPU Foundation is not initialized!"
+    # -> the XR viewport extension segfaults during og.Environment construction.
+    - "VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/nvidia_icd.json"
     - "VLA_EVAL_WATCHDOG_TIMEOUT_S=2700"
+    # Persist torch-inductor kernels across container runs. OmniGibson 3.7 decorates
+    # transform_utils/joint_controller with @torch_compile; with the default cache in
+    # the container's /tmp, --rm discards it and EVERY run re-pays the compile
+    # (measured: first ~78 steps at ~29 s each = ~38 min, then 0.24 s/step).
+    - "TORCHINDUCTOR_CACHE_DIR=/workspace/inductor-cache"
   volumes:
+    - "${oc.env:HOME}/.cache/vla-eval-2025/torchinductor:/workspace/inductor-cache"
     # Point VLA_EVAL_ASSETS_CACHE at the 2025 cache dir (assets 3.7.2rc1 +
     # 2025-challenge-task-instances) — NOT the 2026 cache.
     - "${oc.env:VLA_EVAL_ASSETS_CACHE,${oc.env:VLA_EVAL_HOME,${oc.env:XDG_CACHE_HOME,${oc.env:HOME}/.cache}/vla-eval}/assets}/behavior1k:/app/BEHAVIOR-1K/datasets"
